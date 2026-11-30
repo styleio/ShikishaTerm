@@ -17,6 +17,14 @@ path = "src/bin/sign.rs"
 
 # A pairing link as a square a phone can read, for anywhere there is no window
 # to draw one (crates/core/src/bin/qr.rs). Not part of any download.
+# The names of the program's functions, by where each starts, from the
+# linker's map of a release build: what turns a place where a part of the
+# app stopped into the function it was in (crates/core/src/bin/names.rs).
+# Run in CI after the build; what it writes goes beside the exe
+[[bin]]
+name = "names"
+path = "src/bin/names.rs"
+
 [[bin]]
 name = "qr"
 path = "src/bin/qr.rs"
@@ -90,6 +98,9 @@ rand = { workspace = true }
 # carries its own SQLite and needs nothing installed on any machine
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 regex = { workspace = true }
+# The names the compiler gives this program's functions, read back as they
+# are written in the source (`stack::names_from_map`)
+rustc-demangle = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 # Telling two texts apart, for `shikisha.diff`. Chosen over running `git diff

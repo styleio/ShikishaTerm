@@ -65,6 +65,24 @@ fn main() {
         copy_beside_exe(&pattern, true);
     }
 
+    // A release is shipped without the names of its functions. Its linker
+    // writes them down beside the exe, as a map, and the names file every
+    // download carries is made from that map (crates/core/src/bin/names.rs):
+    // what tells a person's saved diagnostics which function a part of the
+    // app stopped in. Only Microsoft's linker writes this map, and only a
+    // release needs it -- a development build's is hundreds of megabytes
+    if std::env::var("PROFILE").as_deref() == Ok("release")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        && let Ok(out) = std::env::var("OUT_DIR")
+    {
+        // (where the exe goes: see copy_beside_exe)
+        let mut dir = std::path::PathBuf::from(out);
+        for _ in 0..3 {
+            dir.pop();
+        }
+        println!("cargo:rustc-link-arg-bin=SHIKISHA-TERM=/MAP:{}", dir.join("SHIKISHA-TERM.map").display());
+    }
+
     println!("cargo:rustc-env=BUILD_TIME={built}");
     println!(
         "cargo:rustc-env=BUILD_REV={}{}",

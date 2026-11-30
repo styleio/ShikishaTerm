@@ -322,7 +322,7 @@ pub fn of_hangs(hangs: &[crate::watchdog::Hang], now: u64) -> String {
             true => out.push_str("  where it was is not written down (a version from before that was kept, or a machine it cannot be read on)\n"),
             false => {
                 // The system's own function it was inside says the kind of thing it waited for
-                out.push_str("  where it was, the innermost first -- a place given as a number is in the app itself, and is named by the build it came from:\n");
+                out.push_str("  where it was, the innermost first -- a place in the app given only as a number had no names of its functions beside it (a build made for trying things out):\n");
                 for place in h.stack.iter().take(24) {
                     out.push_str(&format!("    {place}\n"));
                 }

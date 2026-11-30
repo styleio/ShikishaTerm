@@ -10608,6 +10608,8 @@ Applies to:
     https://github.com/rust-lang/jobserver-rs
   * pkg-config 0.3.33
     https://github.com/rust-lang/pkg-config-rs
+  * rustc-demangle 0.1.28
+    https://github.com/rust-lang/rustc-demangle
   * socket2 0.6.5
     https://github.com/rust-lang/socket2
 

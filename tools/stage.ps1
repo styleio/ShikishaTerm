@@ -92,6 +92,15 @@ foreach ($s in $sections) {
         $staged += $hits.Count
     }
 }
+# The names of the exe's functions travel with the exe they were made from
+# (crates/core/src/bin/names.rs): they name where a part of the app stopped,
+# and the names of another build are worse than none. Only a release build
+# has them; release.yml checks the download carries them
+if ($Exe) {
+    $names = [System.IO.Path]::ChangeExtension($Exe, 'names')
+    if (Test-Path $names) { Copy-Item $names (Join-Path $Dest 'SHIKISHA-TERM.names') -Force; $staged++ }
+    else { Write-Host "  (absent, skipped) the names of the exe's functions" }
+}
 # The exe last: a folder with an exe in it is taken for a staged one, so it
 # only gets one once everything beside it is there
 if ($Exe) { Copy-Item $Exe (Join-Path $Dest 'SHIKISHA-TERM.exe') -Force }

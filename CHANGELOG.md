@@ -27,7 +27,8 @@ once it reaches its first tagged release.
   has not answered for twenty seconds, what it was inside of is now written
   down with the fact that it stopped: the system's own call it was waiting
   in -- reading a folder, waiting for a program, for the network -- by name,
-  and the app's own functions above it by their place in the program.
+  and the app's own functions above it by name too: a release now carries
+  the names of its functions in a file beside it (`SHIKISHA-TERM.names`).
   `hang.json` holds it, and the first page of the saved diagnostics tells
   it. None of the memory it was working on is kept.
 - **Less of you in the saved diagnostics.** Of the app's logs, the zip

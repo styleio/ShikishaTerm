@@ -374,8 +374,10 @@ fn debug_sample() {
             std::thread::sleep(Duration::from_millis(11));
         }
         // By function, not by the place in it
+        let every: Vec<u64> = anywhere.keys().chain(innermost.keys()).copied().collect::<HashSet<u64>>().into_iter().collect();
+        let told: HashMap<u64, String> = every.iter().copied().zip(crate::stack::told_all(&every)).collect();
         let function = |place: u64| {
-            let said = crate::stack::told(place);
+            let said = told.get(&place).cloned().unwrap_or_default();
             let name = said.split(" (").next().unwrap_or(&said);
             // One the program's file gives no name for is kept as its place,
             // for whoever has the build to name
