@@ -4810,7 +4810,10 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                     .filter_map(|t| t.cwd().map(|c| (t.serial(), c.to_path_buf())))
                     .collect();
                 // Asked of a thread of its own; what it said last time is what
-                // is shown now (see `repo::Lookout`)
+                // is shown now (see `repo::Lookout`). The answer that came back
+                // is taken before asking: asked first, the question still out
+                // turned this one away and every look waited twice as long
+                lookout.latest();
                 lookout.ask(roots, folders);
                 let crate::repo::Looked { ports, cost } = lookout.latest();
                 // The addresses printed on the terminals of the folders that
