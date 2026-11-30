@@ -827,7 +827,10 @@ that presented no valid key.
 Every tab finds a command called `shikisha` on its PATH. It is these same commands with
 another door: `shikisha tab_run shell "make"` is `shikisha.tab_run("shell",
 "make")`. The first word names the command and the rest are its arguments; an argument
-written as JSON (`{"want":3}`) is passed as that value, and every other one as text. It
+written as JSON (`{"want":3}`) is passed as that value, and every other one as text. An
+option can also be written as words, `--want 3`, which every shell passes as written:
+PowerShell takes the inner quotes out of JSON it hands to a `.cmd`, and `{want:3}` is read
+as the JSON it was. After a lone `--`, every word is an argument as written. It
 talks to the app through the tab's own key, so what it asks counts against that tab, under
 that tab's permissions -- the same table that decides what an AI may call through MCP.
 `shikisha list` shows the commands the tab may call.
@@ -872,10 +875,10 @@ shikisha job_open "fix the parser and get it reviewed"
 shikisha task_add "Implement the fix in src/parser.rs. Done when cargo test passes."
 shikisha assign t1 claude            # the task goes to <@claude>, with how to report
 shikisha inbox wait                  # the lead waits; the report arrives here
-shikisha task_add "Review the fix on branch fix-parser." '{"waits_on":["t1"]}'
+shikisha task_add "Review the fix on branch fix-parser." --waits_on t1
 shikisha assign t2 codex
-shikisha inbox wait '{"dealt":1}'   # the first mail is dealt with; wait for the review
-shikisha inbox '{"dealt":2}'        # the review's report is dealt with too
+shikisha inbox wait --dealt 1        # the first mail is dealt with; wait for the review
+shikisha inbox --dealt 2             # the review's report is dealt with too
 shikisha let_go a1                   # each worker's tab, once its part is over
 shikisha let_go a2
 shikisha job_close "fixed and reviewed"
@@ -1317,7 +1320,7 @@ right when there is one. Jobs are `j1`, tasks `t1`, assignments `a1`, questions 
 | `shikisha.ask_lead("question", {choices={…}, resume="q1"})` | **A worker asks its lead** and waits for the answer. If the wait runs out the question stays asked; `resume` waits for the same one again |
 | `shikisha.answer("q1", "answer")` | **The lead answers a question** |
 | `shikisha.tell("a1" or "workers" or "workers:idle" or "workers:codex", "text")` | **Say something** to one worker, all of them, the idle ones or one CLI's; a worker's goes to its lead. Read at the next `inbox` |
-| `shikisha.inbox({wait=true, dealt=12, kinds={…}, peek=true})` | **Read the mail**: the lead its job's, a worker its assignment's, any other tab its own. Hands over the oldest mail not yet dealt with (up to 25), the same until `dealt` names that handover. `wait` waits for some (95 s unless `wait_ms`); `kinds` names which kinds wake it |
+| `shikisha.inbox({wait=true, dealt=12, kinds={…}, peek=true})` | **Read the mail**: the lead its job's, a worker its assignment's, any other tab its own. Hands over the oldest mail not yet dealt with (up to 25), the same until `dealt` names that handover; a word or an option it does not understand is refused, with what it was given. `wait` waits for some (95 s unless `wait_ms`); `kinds` names which kinds wake it |
 | `shikisha.decision_open("t1", "question", {choices={…}, to="person"})` | **Hold a task for a decision.** `to="person"` notifies the person and shows the choices on the job's panel; the decision arrives in the lead's mail |
 | `shikisha.decision_make("d1", "choice")` | **The lead makes one of its own decisions** |
 | `shikisha.let_go("a1")` | **Let a worker's tab go once its assignment is over**: closed if this job opened it and nobody has typed into it, kept otherwise (the answer says why) |
