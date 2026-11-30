@@ -141,18 +141,17 @@ fn argument(arg: &str) -> Value {
 /// here, `[x,y]` is just as likely a line for a Python prompt -- so this
 /// door leaves the argument as text and the command asks this
 pub(crate) fn lost_list(s: &str) -> Option<Vec<String>> {
-    let Value::Array(a) = unquoted(s.trim())? else {
-        return None;
-    };
-    let items: Vec<String> = a
-        .iter()
-        .map(|i| match i {
-            Value::String(w) => Some(w.clone()),
-            Value::Number(_) | Value::Bool(_) | Value::Null => Some(i.to_string()),
-            _ => None,
+    let inner = s.trim().strip_prefix('[')?.strip_suffix(']')?;
+    // Each word exactly as written: `1.10` is a file, not the number 1.1
+    let items: Vec<String> = inner
+        .split(',')
+        .map(str::trim)
+        .map(|w| {
+            let bare = !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || "[]{}\"".contains(c));
+            bare.then(|| w.to_string())
         })
         .collect::<Option<_>>()?;
-    (items.len() >= 2 && items.iter().all(|w| !w.contains(char::is_whitespace))).then_some(items)
+    (items.len() >= 2).then_some(items)
 }
 
 /// JSON written with its quotes taken out: `{dealt:668}` for
@@ -735,11 +734,11 @@ mod tests {
         assert_eq!(argument("[os.getcwd(),sys.version]"), json!("[os.getcwd(),sys.version]"));
         assert_eq!(lost_list("[a.txt,b.txt]"), Some(vec!["a.txt".to_string(), "b.txt".to_string()]));
         assert_eq!(
-            lost_list(" [src/a.rs, docs/b.md, 007, 3] "),
-            Some(["src/a.rs", "docs/b.md", "007", "3"].map(String::from).to_vec())
+            lost_list(" [src/a.rs, docs/b.md, 007, 3, 1.10, 1e3, true] "),
+            Some(["src/a.rs", "docs/b.md", "007", "3", "1.10", "1e3", "true"].map(String::from).to_vec())
         );
         // ...but not a line with spaces in an item, one item alone, or a list in a list
-        for text in ["[WIP, fix the parser]", "[slug]", "[[a,b],c]", "[a,b] more", "[a,{b:1}]", "a.txt", "[]"] {
+        for text in ["[WIP, fix the parser]", "[slug]", "[[a,b],c]", "[a,b] more", "[a,{b:1}]", "a.txt", "[]", "[a,]", "[a,\"b\"]", "[a, b c]"] {
             assert_eq!(lost_list(text), None, "{text}");
         }
         let deep = format!("{}a{}", "[".repeat(40), "]".repeat(40));

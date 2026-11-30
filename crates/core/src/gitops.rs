@@ -309,6 +309,7 @@ mod tests {
         assert_eq!(v(json!(["a.txt", "b.txt"])), ["a.txt", "b.txt"]);
         assert_eq!(v(json!("a.txt")), ["a.txt"]);
         assert_eq!(v(json!("[a.txt,b.txt]")), ["a.txt", "b.txt"]);
+        assert_eq!(v(json!("[1.10,README.md]")), ["1.10", "README.md"], "a name that reads as a number is kept as written");
         // One word in brackets is a file of that name: a folder named [slug]
         assert_eq!(v(json!("[slug]")), ["[slug]"]);
         assert_eq!(v(json!(["[a.txt,b.txt]"])), ["[a.txt,b.txt]"], "a list of one is that one file");
