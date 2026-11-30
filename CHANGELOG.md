@@ -208,6 +208,15 @@ once it reaches its first tagged release.
   or a disk busy with something else -- an AI at work, a folder being
   deleted -- every one of those lookups waited its turn, and the whole
   window with it. The answer is now kept for a few seconds.
+- **The window no longer stops every two seconds to read the machine's
+  processes.** To show which ports each tab's programs listen on and what
+  each tab costs, the work loop read every process and every listening
+  socket on the PC, twice over, on the thread that draws the window. That
+  is now read once, on a thread of its own, and the window shows what it
+  last found. The list of skills each AI has, looked at every few seconds,
+  no longer builds every pattern of the AI's profile to find its name, and
+  what is read out of the settings on every frame is no longer a copy of
+  all of them.
 - **A background process left over from before the app's data was cleared
   no longer keeps every terminal from opening.** After the app was reset,
   or taken off and put on again, the process that keeps this PC's terminals

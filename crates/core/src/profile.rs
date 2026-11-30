@@ -738,13 +738,25 @@ pub fn load_for_command(cmd: &str) -> Profile {
 /// an AI over ssh, where the command name alone can't identify it).
 pub fn load_by_name(name: &str) -> Profile {
     let needle = name.to_lowercase();
-    find_profile(|path, pf| {
-        path.file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| s.to_lowercase() == needle)
-            || pf.name.to_lowercase() == needle
-    })
-    .unwrap_or_else(Profile::generic)
+    find_profile(|path, pf| named(path, pf, &needle)).unwrap_or_else(Profile::generic)
+}
+
+/// The profile file of that name as it is written, not made ready to read a
+/// screen with: for what only needs a field of it. Making one ready builds
+/// every pattern in it, and the skills list asks for three of them every few
+/// seconds
+pub fn file_by_name(name: &str) -> Option<ProfileFile> {
+    let needle = name.to_lowercase();
+    profile_files(candidate_dirs()).find_map(|(path, pf)| named(&path, &pf, &needle).then_some(pf))
+}
+
+/// Whether a profile file answers to `needle` (lower case): by its file's
+/// name or by the name written in it
+fn named(path: &std::path::Path, pf: &ProfileFile, needle: &str) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.to_lowercase() == needle)
+        || pf.name.to_lowercase() == needle
 }
 
 #[cfg(test)]

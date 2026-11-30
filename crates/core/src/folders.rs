@@ -860,12 +860,21 @@ impl Drifts {
         let send: Vec<PathBuf>;
         {
             let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
-            let wanted: std::collections::HashSet<&PathBuf> = paths.iter().collect();
-            known.retain(|k, _| wanted.contains(k));
+            // The same folders as last frame, nearly always: the table is
+            // only made over when they are not, rather than every frame
+            if known.len() != paths.len() || paths.iter().any(|p| !known.contains_key(p)) {
+                let wanted: std::collections::HashSet<&PathBuf> = paths.iter().collect();
+                known.retain(|k, _| wanted.contains(k));
+                for p in paths {
+                    if !known.contains_key(p) {
+                        known.insert(p.clone(), Drifted::default());
+                    }
+                }
+            }
             let busy = known.values().filter(|e| e.out).count();
             let mut due: Vec<(Option<Instant>, PathBuf)> = Vec::new();
             for p in paths {
-                let e = known.entry(p.clone()).or_default();
+                let Some(e) = known.get(p) else { continue };
                 if e.settled && e.of.is_some() {
                     out.insert(p.clone(), e.drift.clone());
                 }
