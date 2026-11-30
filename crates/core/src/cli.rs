@@ -130,8 +130,28 @@ fn argument(arg: &str) -> Value {
         if let Some(v) = unquoted(arg).filter(|v| v.as_object().is_some_and(|o| o.keys().all(|k| option_name(k)))) {
             return v;
         }
+        // A list of two or more single words, such as the files
+        // `["a.txt","b.txt"]` handed over as `[a.txt,b.txt]`: no shell test
+        // or bracketed line is written that way. One word in brackets
+        // (`[WIP]`, a folder named `[slug]`) stays the text it is
+        if let Some(v) = unquoted(arg).filter(words) {
+            return v;
+        }
     }
     json!(arg)
+}
+
+/// Two or more items, each a word: a number, `true`, `false`, `null` or
+/// text with no space in it
+fn words(v: &Value) -> bool {
+    v.as_array().is_some_and(|a| {
+        a.len() >= 2
+            && a.iter().all(|i| match i {
+                Value::String(s) => !s.contains(char::is_whitespace),
+                Value::Number(_) | Value::Bool(_) | Value::Null => true,
+                _ => false,
+            })
+    })
 }
 
 /// JSON written with its quotes taken out: `{dealt:668}` for
@@ -706,6 +726,17 @@ mod tests {
             "{not json", "[WIP] fix the parser", "{a}", "{a:}", "{:1}", "{a:1,}", "{a:1} and more", "[a,,b]", "{a:{b:1}",
             "[ -f Cargo.toml ]", "[[ -d .git ]]", "[y/N]", "[WIP]", "{TODO: fix}", "{Title:x}", "[t1]",
         ] {
+            assert_eq!(argument(text), json!(text), "{text}");
+        }
+        // A list of files that lost its quotes is the list it was
+        assert_eq!(argument("[a.txt,b.txt]"), json!(["a.txt", "b.txt"]));
+        assert_eq!(argument("[src/a.rs, docs/b.md, 3]"), json!(["src/a.rs", "docs/b.md", 3]));
+        assert_eq!(
+            arguments("git_stage", &["otter".to_string(), "[a.txt,b.txt]".to_string()]),
+            vec![json!("otter"), json!(["a.txt", "b.txt"])]
+        );
+        // ...but not a line with spaces in an item, one item alone, or a list in a list
+        for text in ["[WIP, fix the parser]", "[slug]", "[[a,b],c]", "[a,b] more", "[a,{b:1}]"] {
             assert_eq!(argument(text), json!(text), "{text}");
         }
         let deep = format!("{}a{}", "[".repeat(40), "]".repeat(40));
