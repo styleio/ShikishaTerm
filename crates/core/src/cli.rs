@@ -125,7 +125,9 @@ fn argument(arg: &str) -> Value {
         if let Ok(v) = serde_json::from_str(arg) {
             return v;
         }
-        if let Some(v) = unquoted(arg) {
+        // Options only, named as options are: a command such as `[ -f x ]`
+        // or a line such as `{TODO: fix}` stays the text it is
+        if let Some(v) = unquoted(arg).filter(|v| v.as_object().is_some_and(|o| o.keys().all(|k| option_name(k)))) {
             return v;
         }
     }
@@ -248,6 +250,12 @@ fn scalar(w: &str) -> Value {
     }
 }
 
+/// The name of an option: lower case, digits and `_`, starting with a letter
+fn option_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// `--name` or `--name=value`: an option written as a word, which no shell
 /// takes anything out of. The name is the option's, in lower case, digits
 /// and `_`; anything else starting `--` is an argument as it was written
@@ -257,9 +265,7 @@ fn named(arg: &str) -> Option<(&str, Option<&str>)> {
         Some((n, v)) => (n, Some(v)),
         None => (rest, None),
     };
-    let fits = name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    fits.then_some((name, value))
+    option_name(name).then_some((name, value))
 }
 
 /// The arguments of `command`. An option can be written as JSON
@@ -278,7 +284,11 @@ fn arguments(command: &str, args: &[String]) -> Vec<Value> {
             as_written = true;
             continue;
         }
-        let Some((name, value)) = (!as_written).then(|| named(a)).flatten() else {
+        if as_written {
+            params.push(json!(a));
+            continue;
+        }
+        let Some((name, value)) = named(a) else {
             params.push(argument(a));
             continue;
         };
@@ -312,11 +322,21 @@ fn arguments(command: &str, args: &[String]) -> Vec<Value> {
 }
 
 /// The value of an option written as a word: JSON where it is an object or
-/// a list, a number, `true`, `false` or `null` where it reads as one, text
-/// otherwise
+/// a list, `true` or `false`, a number where it is written as the number
+/// reads back (`668`, not `1.10` or `1e3`), text otherwise
 fn argument_value(v: &str) -> Value {
-    match argument(v) {
-        Value::String(s) => scalar(&s),
+    // An option's value is never a command or a line: a list that lost its
+    // quotes is the list it was
+    let read = match argument(v) {
+        Value::String(s) if s.trim_start().starts_with('[') => unquoted(&s).unwrap_or(Value::String(s)),
+        other => other,
+    };
+    match read {
+        Value::String(s) => match scalar(&s) {
+            b @ Value::Bool(_) => b,
+            Value::Number(n) if n.to_string() == s => Value::Number(n),
+            _ => Value::String(s),
+        },
         other => other,
     }
 }
@@ -648,8 +668,18 @@ mod tests {
             vec![json!("otter"), json!("--Help"), json!("--x-y"), json!("-- spaced")]
         );
         assert_eq!(
-            arguments("send_to_tab", &s(&["otter", "--", "--version", "--"])),
-            vec![json!("otter"), json!("--version"), json!("--")]
+            arguments("send_to_tab", &s(&["otter", "--", "--version", "--", "[WIP]", r#"{"a":1}"#])),
+            vec![json!("otter"), json!("--version"), json!("--"), json!("[WIP]"), json!(r#"{"a":1}"#)]
+        );
+        // A value is a number only where it reads back as written
+        assert_eq!(
+            arguments("task_add", &s(&["x", "--title=1.10", "--want", "3", "--sha", "007", "--text", "null"])),
+            vec![json!("x"), json!({"title": "1.10", "want": 3, "sha": "007", "text": "null"})]
+        );
+        // A list that lost its quotes, as a value, is the list it was
+        assert_eq!(
+            arguments("task_add", &s(&["x", "--waits_on", "[t1,t2]"])),
+            vec![json!("x"), json!({"waits_on": ["t1", "t2"]})]
         );
     }
 
@@ -670,7 +700,12 @@ mod tests {
         assert_eq!(argument("{}"), json!({}));
         assert_eq!(argument("[1, 2]"), json!([1, 2]));
         // Not that shape: text, as written
-        for text in ["{not json", "[WIP] fix the parser", "{a}", "{a:}", "{:1}", "{a:1,}", "{a:1} and more", "[a,,b]", "{a:{b:1}"] {
+        // Not that shape, or not options: text, as written -- a shell's test,
+        // a line in brackets, a note in braces
+        for text in [
+            "{not json", "[WIP] fix the parser", "{a}", "{a:}", "{:1}", "{a:1,}", "{a:1} and more", "[a,,b]", "{a:{b:1}",
+            "[ -f Cargo.toml ]", "[[ -d .git ]]", "[y/N]", "[WIP]", "{TODO: fix}", "{Title:x}", "[t1]",
+        ] {
             assert_eq!(argument(text), json!(text), "{text}");
         }
         let deep = format!("{}a{}", "[".repeat(40), "]".repeat(40));

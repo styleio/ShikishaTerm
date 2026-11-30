@@ -47,8 +47,9 @@ once it reaches its first tagged release.
   '{"dealt":668}'` typed in PowerShell reached the app as `{dealt:668}`,
   because PowerShell takes the inner quotes out of what it hands a `.cmd`.
   The inbox passed over it without a word, the mail was never marked, and it
-  came back every time, hiding the replies that came after it. JSON that
-  lost its quotes this way is now read as the JSON it was. Options can be
+  came back every time, hiding the replies that came after it. Options
+  written as JSON that lost their quotes this way are now read as the JSON
+  they were, while a command such as `[ -f x ]` stays text. Options can be
   written as words (`shikisha inbox --dealt 668`), which every shell passes
   as written, and the next step an answer gives is written that way. The
   inbox refuses a word or an option it does not understand, or a `dealt`
