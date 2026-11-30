@@ -3121,7 +3121,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
     // What each tab costs the machine, measured on the same 2-second beat as
     // where it is. The meter keeps last time's totals so processor use comes
     // out as a rate rather than a running sum
-    let mut meter = crate::usage::Meter::default();
+    let mut lookout = crate::repo::Lookout::start();
     // The AIs that can be started here. Read once: it asks the disk which
     // commands exist, and the answer does not change while the app runs
     // except by somebody installing one, which a settings save also notices
@@ -4790,26 +4790,29 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                 place_at = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 // The files no editor has open any more are forgotten
                 crate::files::stamps().tidy();
-                let mut roots: Vec<(usize, u32)> = tabs
+                // Each tab by its serial, which stays the tab's however the
+                // row is reordered or closed before the answer comes back
+                let mut roots: Vec<(u64, u32)> = tabs
                     .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| t.root_pid().map(|p| (i, p)))
+                    .filter_map(|t| t.root_pid().map(|p| (t.serial(), p)))
                     .collect();
                 // Our own process is a root too, under a key no tab can have,
                 // so the same one look measures what this app costs all in --
                 // terminal, agents, embedded browser -- as honestly as it
                 // measures each agent
-                roots.push((usize::MAX, std::process::id()));
+                roots.push((u64::MAX, std::process::id()));
                 // And each tab's folder on this PC, for a program cut off from
                 // the tab that started it (see `repo::ports_below`). A folder
                 // on another machine names nothing here
-                let folders: Vec<(usize, std::path::PathBuf)> = tabs
+                let folders: Vec<(u64, std::path::PathBuf)> = tabs
                     .iter()
-                    .enumerate()
-                    .filter(|(_, t)| tab_machine(t).is_none())
-                    .filter_map(|(i, t)| t.cwd().map(|c| (i, c.to_path_buf())))
+                    .filter(|t| tab_machine(t).is_none())
+                    .filter_map(|t| t.cwd().map(|c| (t.serial(), c.to_path_buf())))
                     .collect();
-                let ports = crate::repo::ports_below(&roots, &folders);
+                // Asked of a thread of its own; what it said last time is what
+                // is shown now (see `repo::Lookout`)
+                lookout.ask(roots, folders);
+                let crate::repo::Looked { ports, cost } = lookout.latest();
                 // The addresses printed on the terminals of the folders that
                 // have servers (`portinfo`), read again only off a terminal
                 // that printed something since. Every terminal in such a
@@ -4817,9 +4820,9 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                 // starts a server and says where it is in its own tab is
                 // where the address is printed, and the server may be counted
                 // as some other tab's
-                let serving: Vec<&std::path::Path> = ports
-                    .keys()
-                    .filter_map(|i| tabs.get(*i))
+                let serving: Vec<&std::path::Path> = tabs
+                    .iter()
+                    .filter(|t| ports.contains_key(&t.serial()))
                     .filter(|t| tab_machine(t).is_none())
                     .filter_map(|t| t.cwd())
                     .collect();
@@ -4840,8 +4843,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                 // for the ports of every tab in the same folder
                 let printed: Vec<(Option<std::path::PathBuf>, String)> =
                     tabs.iter().map(|t| (t.cwd().map(std::path::Path::to_path_buf), t.uid().to_string())).collect();
-                let cost = meter.sample(&roots);
-                self_cost = cost.get(&usize::MAX).and_then(|u| u.line());
+                self_cost = cost.get(&u64::MAX).and_then(|u| u.line());
                 // Keyed by place: the same path on two machines is two
                 // repositories, each with the remote its own git says
                 git_repos = surfaces
@@ -4892,8 +4894,8 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                         crate::agenthook::far_look(at, host, machine, t.profile_name().to_string());
                     }
                 }
-                for (i, t) in tabs.iter_mut().enumerate() {
-                    t.usage = cost.get(&i).copied().unwrap_or_default();
+                for t in tabs.iter_mut() {
+                    t.usage = cost.get(&t.serial()).copied().unwrap_or_default();
                     // A folder on another machine: what git there last said,
                     // asked again only while its terminal shows the machine
                     // is up (see `git::far_place`)
@@ -4950,7 +4952,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                         Some(c) => (crate::repo::family_of(c), crate::repo::is_linked(c)),
                         None => (None, false),
                     };
-                    let held = ports.get(&i).cloned().unwrap_or_default();
+                    let held = ports.get(&t.serial()).cloned().unwrap_or_default();
                     let about = port_about(&held, t, &printed, &url_memory, &port_names);
                     t.place = crate::repo::Place {
                         branch,

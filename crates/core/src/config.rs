@@ -1690,7 +1690,7 @@ pub fn clamp_side_bar(px: u16) -> u16 {
 /// How wide the column opens. Nothing written down means nothing shown: the
 /// column costs the terminal its width, so it waits to be asked for.
 pub fn side_bar_px() -> u16 {
-    load().and_then(|c| c.side_bar_width).map(clamp_side_bar).unwrap_or(0)
+    looked(|c| c.side_bar_width).flatten().map(clamp_side_bar).unwrap_or(0)
 }
 
 /// The kinds of tab the column remembers a panel for
@@ -1705,7 +1705,7 @@ pub fn side_panel_name_ok(name: &str) -> bool {
 
 /// The remembered panel of each kind, as the object the page starts from
 pub fn side_panels_json() -> String {
-    side_panels_of(load().and_then(|c| c.side_panels).as_ref())
+    looked(|c| side_panels_of(c.side_panels.as_ref())).unwrap_or_else(|| side_panels_of(None))
 }
 
 fn side_panels_of(kept: Option<&std::collections::BTreeMap<String, String>>) -> String {
@@ -1934,7 +1934,7 @@ pub fn action_at<'a>(list: &'a [ActionSpec], path: &[usize]) -> Option<&'a Actio
 
 /// The quick actions for the sub-input bar (empty if none configured).
 pub fn actions() -> Vec<ActionSpec> {
-    load().map(|c| c.actions).unwrap_or_default()
+    looked(|c| c.actions.clone()).unwrap_or_default()
 }
 
 /// Bounds and stall behavior for work one tab hands to another: the rounds an
@@ -2025,7 +2025,7 @@ fn default_operate_confirm() -> String {
 
 /// The operate limits/policy (defaults if none configured).
 pub fn operate() -> OperateSpec {
-    load().map(|c| c.operate).unwrap_or_default()
+    looked(|c| c.operate.clone()).unwrap_or_default()
 }
 
 /// How AIs conferring is shown and kept short.
@@ -2084,7 +2084,7 @@ fn default_line_max() -> u32 {
 }
 
 pub fn confer() -> ConferSpec {
-    load().map(|c| c.confer).unwrap_or_default()
+    looked(|c| c.confer.clone()).unwrap_or_default()
 }
 
 fn default_attach_ext() -> Vec<String> {
@@ -8562,6 +8562,20 @@ pub enum MachineUse {
 }
 
 pub fn load() -> Option<Config> {
+    kept().map(|c| (*c).clone())
+}
+
+/// One thing out of the settings, without a copy of all of them.
+///
+/// The settings of a large desk are a big thing to copy, and much of the app
+/// asks for one number or one list out of them, some of it on every frame:
+/// [`load`] hands each of those a whole copy only to throw the rest away
+pub fn looked<R>(take: impl FnOnce(&Config) -> R) -> Option<R> {
+    kept().map(|c| take(&c))
+}
+
+/// The settings as last read, shared rather than copied
+fn kept() -> Option<std::sync::Arc<Config>> {
     for path in config_candidates() {
         if let Some(c) = load_at(&path) {
             return Some(c);
@@ -8581,8 +8595,8 @@ pub fn load() -> Option<Config> {
 /// The longest the settings read are handed back without reading them again
 const LOAD_KEPT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn load_at(path: &std::path::Path) -> Option<Config> {
-    type Read = (std::path::PathBuf, u64, Option<std::time::SystemTime>, std::time::Instant, Config);
+fn load_at(path: &std::path::Path) -> Option<std::sync::Arc<Config>> {
+    type Read = (std::path::PathBuf, u64, Option<std::time::SystemTime>, std::time::Instant, std::sync::Arc<Config>);
     static LAST: std::sync::Mutex<Option<Read>> = std::sync::Mutex::new(None);
     let meta = std::fs::metadata(path).ok()?;
     let (len, written) = (meta.len(), meta.modified().ok());
@@ -8593,14 +8607,15 @@ fn load_at(path: &std::path::Path) -> Option<Config> {
         // two can be written twice at the same length within one of them
         && at.elapsed() < LOAD_KEPT
     {
-        return Some(c.clone());
+        return Some(std::sync::Arc::clone(c));
     }
     let text = std::fs::read_to_string(path).ok()?;
     let c = serde_json::from_str::<Config>(without_bom(&text)).ok().filter(|c| !c.folders.is_empty() || !c.desks.is_empty())?;
+    let c = std::sync::Arc::new(c);
     // Kept only when what was read is what the length and time were taken of:
     // a file written between the two is read again next time
     if text.len() as u64 == len {
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), len, written, std::time::Instant::now(), c.clone()));
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), len, written, std::time::Instant::now(), std::sync::Arc::clone(&c)));
     }
     Some(c)
 }

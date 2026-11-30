@@ -11,9 +11,13 @@
 //! not what it was working on, only where.
 //!
 //! A function of the system's is told by its name, which the system's own
-//! files carry. One of this program's is told by its place in the program's
-//! file -- the program is shipped without the names of its functions -- and
-//! that place is turned into a name by whoever has the build it came from.
+//! files carry. The program itself is shipped without the names of its
+//! functions, so a release carries them in a file of its own beside it
+//! (`SHIKISHA-TERM.names`, made from the linker's map by `names_from_map`
+//! when the release is built), and one of this program's functions is told
+//! by the name that file gives it. Without that file -- a build made for
+//! trying things out -- or with one of another build, it is told by its
+//! place in the program's file.
 
 /// The most functions told, from the innermost out
 #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
@@ -35,7 +39,7 @@ pub fn this_thread() -> u32 {
 /// cannot be read: another kind of machine, a thread that is gone, or the
 /// reading given up on
 pub fn of(thread: u32) -> Vec<String> {
-    places(thread).into_iter().map(told).collect()
+    told_all(&places(thread))
 }
 
 /// The same as the places themselves, for somebody who asks often and
@@ -52,16 +56,170 @@ pub fn places(thread: u32) -> Vec<u64> {
     }
 }
 
-/// A place in the program, as text
-pub fn told(place: u64) -> String {
+/// Places in the program, as text: the program's own by the names beside
+/// it, read once for all of them
+pub fn told_all(places: &[u64]) -> Vec<String> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        native::told(place)
+        native::told_all(places)
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
-        format!("{place:#x}")
+        places.iter().map(|place| format!("{place:#x}")).collect()
     }
+}
+
+/// The first line of a names file
+const NAMES_HEAD: &str = "# The functions of SHIKISHA-TERM.exe, each by where it starts: made from the linker's map of the build with the same stamp";
+
+/// How far past where the nearest function starts a place may be and still
+/// be in it: further than that is past the last function, or in what the
+/// map names no function for
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+const NAMES_REACH: u32 = 0x10_0000;
+
+/// The names file for a build, out of the map its linker wrote (`/MAP`):
+/// the build's stamp, then each function's start, in hex from where the
+/// program is laid, and its name as the source writes it.
+///
+/// Every function the map names is kept -- the program's, the libraries',
+/// Rust's own -- since any of them can be where a part stopped; what is cut
+/// is the type arguments a name is filled in with (`::<..>`), which make a
+/// name of a line long and the file many times its size, and say nothing a
+/// person reading where a part stopped needs. Where several names share a
+/// start (the linker keeps one copy of functions made the same), the first
+/// is kept
+pub fn names_from_map(map: &str) -> Result<String, String> {
+    let header = |what: &str| map.lines().take(40).find_map(|l| l.trim().strip_prefix(what).map(|r| r.trim().to_string()));
+    let stamp = header("Timestamp is ").and_then(|r| r.split_whitespace().next().map(str::to_string)).filter(|s| u32::from_str_radix(s, 16).is_ok()).ok_or("the map says no stamp (\"Timestamp is\")")?;
+    let base = header("Preferred load address is ").and_then(|h| u64::from_str_radix(&h, 16).ok()).ok_or("the map says no address the program is laid at")?;
+    let mut all: Vec<(u32, String)> = Vec::new();
+    for line in map.lines() {
+        let mut word = line.split_whitespace();
+        let (Some(at), Some(symbol), Some(address), Some(kind)) = (word.next(), word.next(), word.next(), word.next()) else {
+            continue;
+        };
+        // `0001:00008600  <name>  0000000140009600 f  <object>`: a function
+        if kind != "f" || !at.contains(':') {
+            continue;
+        }
+        let Some(rva) = u64::from_str_radix(address, 16).ok().and_then(|a| a.checked_sub(base)).and_then(|r| u32::try_from(r).ok()) else {
+            continue;
+        };
+        if rva == 0 {
+            continue;
+        }
+        all.push((rva, said_as_written(symbol)));
+    }
+    if all.is_empty() {
+        return Err("the map names no function".into());
+    }
+    // Stable: of names that share a start, the one the map gives first stays first
+    all.sort_by_key(|(rva, _)| *rva);
+    all.dedup_by_key(|(rva, _)| *rva);
+    let mut out = format!("{NAMES_HEAD}\nstamp {}\n", stamp.to_lowercase());
+    for (rva, name) in all {
+        out.push_str(&format!("{rva:x} {name}\n"));
+    }
+    Ok(out)
+}
+
+/// A function's name as the compiler wrote it, as the source writes it:
+/// without the compiler's own marks, and without the type arguments it was
+/// filled in with. A name that is not Rust's (the C runtime's, Windows' own
+/// libraries') is kept as it is
+fn said_as_written(symbol: &str) -> String {
+    // A piece Microsoft's compiler cuts out of a function -- what runs as it
+    // is left by a panic (`?dtor$3@?0?<the function>@4HA`) -- by the function
+    if let Some(rest) = symbol.strip_prefix('?')
+        && let Some((piece, inner)) = rest.split_once("@?0?")
+    {
+        let piece = piece.split('$').next().unwrap_or(piece);
+        let inner = inner.rsplit_once('@').map_or(inner, |(inner, _)| inner);
+        return format!("{} ({piece})", said_as_written(inner));
+    }
+    let out =without_type_arguments(&format!("{:#}", rustc_demangle::demangle(symbol)));
+    // One line each, and none of a length nobody reads
+    let out: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    match out.char_indices().nth(300) {
+        Some((cut, _)) => format!("{}..", &out[..cut]),
+        None => out,
+    }
+}
+
+/// A name without the type arguments it was filled in with (`::<..>`)
+fn without_type_arguments(whole: &str) -> String {
+    let mut out = String::with_capacity(whole.len());
+    let mut rest = whole;
+    while let Some(i) = rest.find("::<") {
+        out.push_str(&rest[..i]);
+        // To the `>` that closes it: one of an arrow (`fn() -> T`) closes nothing
+        let (mut depth, mut end, mut last) = (0i32, rest.len(), ' ');
+        for (k, c) in rest[i + 2..].char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' if last != '-' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i + 2 + k + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            last = c;
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The name and how far into it, for each place given as where it is from
+/// the start of the program, out of a names file -- only if the file is of
+/// the build with `stamp`. Read line by line: the file is a few megabytes,
+/// and none of it is kept past this
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+fn named_in(file: impl std::io::BufRead, stamp: u32, places: &[u32]) -> Result<Vec<Option<(String, u32)>>, String> {
+    let mut lines = file.lines();
+    if lines.next().and_then(Result::ok).as_deref() != Some(NAMES_HEAD) {
+        return Err("not a names file".into());
+    }
+    let theirs = lines.next().and_then(Result::ok).and_then(|l| l.strip_prefix("stamp ").and_then(|s| u32::from_str_radix(s.trim(), 16).ok()));
+    if theirs != Some(stamp) {
+        return Err("of another build".into());
+    }
+    // The places in order, each given the last function that starts at or before it
+    let mut order: Vec<usize> = (0..places.len()).collect();
+    order.sort_by_key(|&i| places[i]);
+    let mut found: Vec<Option<(String, u32)>> = vec![None; places.len()];
+    let (mut next, mut before): (usize, Option<(u32, String)>) = (0, None);
+    let give = |upto: usize, before: &Option<(u32, String)>, found: &mut Vec<Option<(String, u32)>>| {
+        if let Some((starts, name)) = before {
+            let into = places[order[upto]] - starts;
+            if into < NAMES_REACH {
+                found[order[upto]] = Some((name.clone(), into));
+            }
+        }
+    };
+    for line in lines {
+        let Ok(line) = line else { break };
+        let Some((at, name)) = line.split_once(' ') else { continue };
+        let Ok(starts) = u32::from_str_radix(at, 16) else { continue };
+        while next < order.len() && places[order[next]] < starts {
+            give(next, &before, &mut found);
+            next += 1;
+        }
+        if next == order.len() {
+            break;
+        }
+        before = Some((starts, name.to_string()));
+    }
+    while next < order.len() {
+        give(next, &before, &mut found);
+        next += 1;
+    }
+    Ok(found)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -318,6 +476,55 @@ mod native {
         unsafe { FreeLibrary(module) };
         said
     }
+
+    pub fn told_all(places: &[u64]) -> Vec<String> {
+        let mut said: Vec<String> = places.iter().map(|&place| told(place)).collect();
+        // SAFETY: the program's own file, laid out for as long as it runs
+        let base = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) } as u64;
+        if base == 0 {
+            return said;
+        }
+        // Its stamp and its size, out of its own header
+        // SAFETY: the header of the program's own file, which the system laid out
+        let (stamp, size) = unsafe {
+            let head = read::<u32>(base, 0x3c) as u64;
+            (read::<u32>(base, head + 8), read::<u32>(base, head + 24 + 56) as u64)
+        };
+        let own: Vec<(usize, u32)> = places
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p > base && **p < base + size)
+            .map(|(i, p)| (i, (p - base) as u32))
+            .collect();
+        if own.is_empty() {
+            return said;
+        }
+        let Some(file) = std::env::current_exe().ok().map(|exe| exe.with_extension("names")) else {
+            return said;
+        };
+        let exe = std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+        // No file: a build made for trying things out, told by place as it is
+        let Ok(open) = std::fs::File::open(&file) else {
+            return said;
+        };
+        let rvas: Vec<u32> = own.iter().map(|(_, rva)| *rva).collect();
+        match super::named_in(std::io::BufReader::new(open), stamp, &rvas) {
+            Ok(names) => {
+                for ((i, _), name) in own.iter().zip(names) {
+                    if let Some((name, into)) = name {
+                        said[*i] = format!("{exe}!{name}+{into:#x}");
+                    }
+                }
+            }
+            // Said where it is read, so a place without its name is not taken for one the file lacks
+            Err(why) => {
+                for (i, _) in &own {
+                    said[*i] = format!("{} (the names beside the program: {why})", said[*i]);
+                }
+            }
+        }
+        said
+    }
 }
 
 #[cfg(test)]
@@ -356,6 +563,67 @@ mod tests {
         assert!(found.is_empty());
         // A thread cannot hold itself still to be read
         assert!(of(this_thread()).is_empty());
+    }
+
+    /// A map the linker wrote becomes the names of the functions by where
+    /// each starts, and a place is told by the function it is in
+    #[test]
+    fn a_place_is_named_by_the_map_of_its_build() {
+        let map = " SHIKISHA_TERM
+
+ Timestamp is 6afd3bd0 (Wed Nov 18 14:46:56 2026)
+
+ Preferred load address is 0000000140000000
+
+ Start         Length     Name                   Class
+ 0001:00000000 03d2ff50H .text                   CODE
+
+  Address         Publics by Value              Rva+Base               Lib:Object
+
+ 0000:00000000       __guard_fids_table         0000000000000000     <absolute>
+ 0001:00008740       _RNvNtCs3x9PcXf7iGO_13SHIKISHA_TERM4snip10drop_frame 0000000140009740 f   SHIKISHA_TERM.0rwpsvgvl4npwafku7nw9nxbt.0tl3s32.rcgu.o
+ 0001:00008600       _RNvNtCs3x9PcXf7iGO_13SHIKISHA_TERM4snip10copy_image 0000000140009600 f   SHIKISHA_TERM.0rwpsvgvl4npwafku7nw9nxbt.0tl3s32.rcgu.o
+ 0001:00008600       _ZN4core3ptr13drop_in_place17h0123456789abcdefE 0000000140009600 f   SHIKISHA_TERM.0rwpsvgvl4npwafku7nw9nxbt.0tl3s32.rcgu.o
+ 0001:040203e0       memcpy                     00000001440213e0 f   libvcruntime:memcpy.obj
+ 0002:00000010       a_table_of_data            0000000144100010     SHIKISHA_TERM.0rwpsvgvl4npwafku7nw9nxbt.0tl3s32.rcgu.o
+ 0001:00285be9       _tlgEnableCallback         0000000140286be9 f i libwebview2_com_sys-0:loader_impl.obj
+";
+        let names = names_from_map(map).unwrap();
+        let lines: Vec<&str> = names.lines().collect();
+        assert_eq!(lines[0], NAMES_HEAD);
+        assert_eq!(lines[1], "stamp 6afd3bd0");
+        // In order of where they start; of two at one start the first the map gives; no data
+        assert_eq!(&lines[2..], ["9600 SHIKISHA_TERM::snip::copy_image", "9740 SHIKISHA_TERM::snip::drop_frame", "286be9 _tlgEnableCallback", "40213e0 memcpy"], "{names}");
+        let read = |stamp: u32, places: &[u32]| named_in(std::io::Cursor::new(names.clone()), stamp, places);
+        let found = read(0x6afd3bd0, &[0x40213e0 + 0x20, 0x9600, 0x97a0, 0x100, 0x40213e0 + NAMES_REACH]).unwrap();
+        assert_eq!(found[0], Some(("memcpy".to_string(), 0x20)));
+        assert_eq!(found[1], Some(("SHIKISHA_TERM::snip::copy_image".to_string(), 0)));
+        assert_eq!(found[2], Some(("SHIKISHA_TERM::snip::drop_frame".to_string(), 0x60)));
+        // Before the first function, and far past the last: no name
+        assert_eq!((found[3].clone(), found[4].clone()), (None, None));
+        // The names of another build are not given out
+        assert!(read(0x6afd3bd1, &[0x9600]).is_err());
+        assert!(named_in(std::io::Cursor::new("9600 a\n"), 0x6afd3bd0, &[0x9600]).is_err());
+        // A map without a stamp, or without any function, makes no file
+        assert!(names_from_map(&map.replace("Timestamp is", "Time")).is_err());
+        assert!(names_from_map(" Timestamp is 6afd3bd0 (x)\n Preferred load address is 0000000140000000\n").is_err());
+    }
+
+    /// The type arguments a name is filled in with are cut, and only they
+    #[test]
+    fn a_name_is_said_without_what_it_was_filled_in_with() {
+        assert_eq!(said_as_written("_ZN4core3ptr13drop_in_place17h0123456789abcdefE"), "core::ptr::drop_in_place");
+        // A piece cut out of a function, by the function
+        assert_eq!(said_as_written("?dtor$3@?0?_ZN4core3ptr13drop_in_place17h0123456789abcdefE@4HA"), "core::ptr::drop_in_place (dtor)");
+        // A C++ name is kept as it is
+        assert_eq!(said_as_written("?Get@internal@@YAXH@Z"), "?Get@internal@@YAXH@Z");
+        assert_eq!(without_type_arguments("std::thread::spawn::<A, B>::{closure#0}"), "std::thread::spawn::{closure#0}");
+        assert_eq!(without_type_arguments("a::b::<fn() -> u8>::c"), "a::b::c");
+        assert_eq!(without_type_arguments("a::<b::<C>>"), "a");
+        assert_eq!(without_type_arguments("<alloc::vec::Vec<u8> as core::ops::Drop>::drop"), "<alloc::vec::Vec<u8> as core::ops::Drop>::drop");
+        // Not closed: the rest is dropped, not taken for the name
+        assert_eq!(without_type_arguments("a::<b"), "a");
+        assert!(said_as_written(&"a".repeat(400)).ends_with(".."));
     }
 
     /// A thread that is busy is read over and over and goes on every time:

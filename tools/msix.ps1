@@ -107,6 +107,11 @@ foreach ($f in 'conpty.dll', 'OpenConsole.exe') {
         throw "$f is missing from the payload -- run tools/conpty.ps1, then build again"
     }
 }
+# The same for the names of the exe's functions: without them a part of the
+# app that stops is told in the person's diagnostics by numbers alone
+if (-not (Test-Path (Join-Path $stage 'SHIKISHA-TERM.names'))) {
+    throw "SHIKISHA-TERM.names is missing from the payload -- run: cargo run --release -p shikisha-core --bin names -- target/release/SHIKISHA-TERM.map target/release/SHIKISHA-TERM.names"
+}
 
 Copy-Item (Join-Path $root 'packaging\msix\Assets') $stage -Recurse -Force
 

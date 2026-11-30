@@ -211,7 +211,7 @@ finished.
 
 /// Where a CLI keeps skills, from its profile. `None`: it has no such folder
 pub fn folder_of(ai: &str) -> Option<PathBuf> {
-    let p = crate::profile::load_by_name(ai);
+    let p = crate::profile::file_by_name(ai)?;
     let dir = p.skills.as_deref()?;
     // In the CLI's folder as it finds it: the person's own variable when they
     // set one. Its accounts' folders link to this one (`crate::accounts`)
@@ -339,7 +339,7 @@ pub fn statuses() -> std::collections::BTreeMap<String, crate::uistate::SkillVie
                 file: file_of(ai)
                     .map(|f| f.display().to_string())
                     .unwrap_or_default(),
-                name: crate::profile::load_by_name(ai).name,
+                name: crate::profile::file_by_name(ai).map(|p| p.name).unwrap_or_else(|| crate::profile::Profile::generic().name),
             };
             (ai.to_string(), view)
         })

@@ -83,13 +83,20 @@ impl Meter {
     /// no processor use — a percentage needs two points in time, and inventing
     /// one from a single reading would be a lie the size of the whole subtree
     pub fn sample(&mut self, roots: &[(usize, u32)]) -> HashMap<usize, Usage> {
+        if roots.is_empty() {
+            return self.sample_in(&HashMap::new(), roots);
+        }
+        self.sample_in(&crate::repo::child_map(), roots)
+    }
+
+    /// [`Meter::sample`], with which process started which already looked at
+    pub fn sample_in<K: Copy + Eq + std::hash::Hash>(&mut self, children: &HashMap<u32, Vec<u32>>, roots: &[(K, u32)]) -> HashMap<K, Usage> {
         let mut out = HashMap::new();
         if roots.is_empty() {
             self.prev.clear();
             self.at = None;
             return out;
         }
-        let children = crate::repo::child_map();
         let now = Instant::now();
         let elapsed = self.at.map(|t| now.saturating_duration_since(t).as_secs_f64());
 
@@ -98,9 +105,9 @@ impl Meter {
         // read once and counted where it is found. Asked for all of them in
         // one go, because away from Windows one look at the machine answers
         // every process at once
-        let trees: Vec<(usize, Vec<u32>)> = roots
+        let trees: Vec<(K, Vec<u32>)> = roots
             .iter()
-            .map(|(key, root)| (*key, crate::repo::descendants(*root, &children)))
+            .map(|(key, root)| (*key, crate::repo::descendants(*root, children)))
             .collect();
         let mut wanted: Vec<u32> = trees.iter().flat_map(|(_, tree)| tree.iter().copied()).collect();
         wanted.sort_unstable();

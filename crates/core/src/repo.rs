@@ -632,7 +632,112 @@ impl Held {
 /// program whose parents are all still running belongs to whoever runs
 /// them, which is not a tab here, and is left alone however its folder reads
 pub fn ports_below(roots: &[(usize, u32)], folders: &[(usize, PathBuf)]) -> HashMap<usize, Held> {
-    let mut out: HashMap<usize, Held> = HashMap::new();
+    ports_below_in(&Tree::look(), roots, folders)
+}
+
+/// The machine's processes as one look found them, and which started which.
+///
+/// Looked at once and handed to everything that needs the tree at that
+/// moment: the ports and what each tab costs both walk it, every couple of
+/// seconds, and reading every process on the machine twice for the same
+/// moment was paying twice for one answer
+pub struct Tree {
+    table: sysinfo::System,
+    children: HashMap<u32, Vec<u32>>,
+}
+
+impl Tree {
+    /// A look at every process on the machine now, with nothing but which
+    /// started which and when
+    pub fn look() -> Tree {
+        let table = process_table(None, sysinfo::ProcessRefreshKind::nothing());
+        let children = children_in(&table);
+        Tree { table, children }
+    }
+
+    /// Parent to children, for every process in the look
+    pub fn children(&self) -> &HashMap<u32, Vec<u32>> {
+        &self.children
+    }
+
+    /// The name of a program in the look, as the system gives it
+    fn name_of(&self, pid: u32) -> Option<String> {
+        let name = self.table.process(sysinfo::Pid::from_u32(pid))?.name().to_string_lossy();
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_string())
+    }
+}
+
+/// What the tabs hold and what they cost, as a [`Lookout`] last found it,
+/// each by the key it was asked with
+#[derive(Default)]
+pub struct Looked {
+    pub ports: HashMap<u64, Held>,
+    pub cost: HashMap<u64, crate::usage::Usage>,
+}
+
+/// What a [`Lookout`] is asked: each tab by its key, with its own process,
+/// and its folder on this PC
+type Question = (Vec<(u64, u32)>, Vec<(u64, PathBuf)>);
+
+/// The ports each tab holds and what each costs, looked for on a thread of
+/// its own.
+///
+/// Both come from reading every process and every listening socket on the
+/// machine, which takes tens of milliseconds and more on a machine running
+/// many programs. Read on the thread that draws, the window stopped for that
+/// long every couple of seconds; here it asks, carries on, and takes the
+/// answer the next time it looks. One question is out at a time: a machine
+/// slow to answer is asked less often, never queued up
+pub struct Lookout {
+    ask: std::sync::mpsc::Sender<Question>,
+    told: std::sync::mpsc::Receiver<Looked>,
+    out: bool,
+    last: Looked,
+}
+
+impl Lookout {
+    pub fn start() -> Lookout {
+        let (ask, asked) = std::sync::mpsc::channel::<Question>();
+        let (tell, told) = std::sync::mpsc::channel();
+        // A thread that cannot be started leaves the question unread: the
+        // tabs then show no ports and no cost, and nothing else changes
+        let _ = std::thread::Builder::new().name("lookout".into()).spawn(move || {
+            // Kept here: what a tab costs is the change since the last look
+            let mut meter = crate::usage::Meter::default();
+            while let Ok((roots, folders)) = asked.recv() {
+                let tree = Tree::look();
+                let ports = ports_below_in(&tree, &roots, &folders);
+                let cost = meter.sample_in(tree.children(), &roots);
+                if tell.send(Looked { ports, cost }).is_err() {
+                    return;
+                }
+            }
+        });
+        Lookout { ask, told, out: false, last: Looked::default() }
+    }
+
+    /// Ask about these tabs -- each a key, its own process and its folder on
+    /// this PC -- unless the last question is still being answered
+    pub fn ask(&mut self, roots: Vec<(u64, u32)>, folders: Vec<(u64, PathBuf)>) {
+        if !self.out && self.ask.send((roots, folders)).is_ok() {
+            self.out = true;
+        }
+    }
+
+    /// The latest answer that came back
+    pub fn latest(&mut self) -> &Looked {
+        while let Ok(l) = self.told.try_recv() {
+            self.last = l;
+            self.out = false;
+        }
+        &self.last
+    }
+}
+
+/// [`ports_below`], over a look at the processes already taken
+pub fn ports_below_in<K: Copy + Eq + std::hash::Hash + Ord>(tree: &Tree, roots: &[(K, u32)], folders: &[(K, PathBuf)]) -> HashMap<K, Held> {
+    let mut out: HashMap<K, Held> = HashMap::new();
     if roots.is_empty() {
         return out;
     }
@@ -640,15 +745,14 @@ pub fn ports_below(roots: &[(usize, u32)], folders: &[(usize, PathBuf)]) -> Hash
     if by_pid.is_empty() {
         return out;
     }
-    let table = process_table(None, sysinfo::ProcessRefreshKind::nothing());
-    let children = children_in(&table);
-    let lines = lines_of(&table);
+    let children = &tree.children;
+    let lines = lines_of(&tree.table);
     // Each tab's listeners first, then the listeners no tab reached and of
     // those the ones cut off from whatever started them
-    let mut below: Vec<(usize, Vec<u32>)> = Vec::new();
+    let mut below: Vec<(K, Vec<u32>)> = Vec::new();
     let mut below_a_tab: HashSet<u32> = HashSet::new();
     for (key, root) in roots {
-        let all = descendants(*root, &children);
+        let all = descendants(*root, children);
         let held: Vec<u32> = all.iter().copied().filter(|pid| by_pid.contains_key(pid)).collect();
         below_a_tab.extend(all);
         below.push((*key, held));
@@ -672,7 +776,7 @@ pub fn ports_below(roots: &[(usize, u32)], folders: &[(usize, PathBuf)]) -> Hash
     for (key, pids) in below {
         let mut held = Held::default();
         for pid in pids {
-            let name = names.entry(pid).or_insert_with(|| program_of(pid)).clone();
+            let name = names.entry(pid).or_insert_with(|| tree.name_of(pid)).clone();
             for (port, bound) in &by_pid[&pid] {
                 held.take(*port, bound, name.as_ref(), procs.get(&pid), false);
             }
@@ -684,7 +788,7 @@ pub fn ports_below(roots: &[(usize, u32)], folders: &[(usize, PathBuf)]) -> Hash
     for pid in cut {
         let Some(cwd) = procs.get(&pid).and_then(|p| p.cwd.as_deref()) else { continue };
         let Some(key) = folder_holding(cwd, folders) else { continue };
-        let name = names.entry(pid).or_insert_with(|| program_of(pid)).clone();
+        let name = names.entry(pid).or_insert_with(|| tree.name_of(pid)).clone();
         let held = out.entry(key).or_default();
         for (port, bound) in &by_pid[&pid] {
             held.take(*port, bound, name.as_ref(), procs.get(&pid), true);
@@ -750,7 +854,7 @@ fn procs_of(pids: &[u32], lines: &HashMap<u32, (Option<u32>, u64)>) -> HashMap<u
 
 /// The tab whose folder holds `cwd`: the deepest such folder, and of tabs in
 /// the same folder the first
-fn folder_holding(cwd: &Path, folders: &[(usize, PathBuf)]) -> Option<usize> {
+fn folder_holding<K: Copy + Ord>(cwd: &Path, folders: &[(K, PathBuf)]) -> Option<K> {
     folders
         .iter()
         .filter(|(_, f)| crate::worktree::inside_checkout(f, cwd))
@@ -1344,7 +1448,26 @@ mod tests {
         assert_eq!(folder_holding(&p("D:/work/app"), &folders), Some(0));
         assert_eq!(folder_holding(&p("D:/work/application"), &folders), None, "a folder whose name only starts the same was taken for it");
         assert_eq!(folder_holding(&p("D:/elsewhere"), &folders), None);
-        assert_eq!(folder_holding(&p("D:/other"), &[]), None);
+        assert_eq!(folder_holding::<usize>(&p("D:/other"), &[]), None);
+    }
+
+    /// The lookout answers off the thread that asked: nothing on the first
+    /// look, then what the process it was asked about costs, by the key it
+    /// was asked with. A second question while one is out is not queued
+    #[test]
+    fn the_lookout_answers_later_by_the_key_it_was_asked_with() {
+        let mut lookout = Lookout::start();
+        let me = std::process::id();
+        lookout.ask(vec![(42, me)], Vec::new());
+        lookout.ask(vec![(7, me)], Vec::new());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while lookout.latest().cost.is_empty() {
+            assert!(std::time::Instant::now() < until, "no answer came back");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let looked = lookout.latest();
+        assert!(looked.cost.get(&42).is_some_and(|u| u.mem > 0), "the process asked about costs nothing");
+        assert!(!looked.cost.contains_key(&7), "a question asked while one was out was answered too");
     }
 
     /// The case itself, on the real machine: a shell starts a listener in the

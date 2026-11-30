@@ -47,6 +47,13 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # The exe is shipped without the names of its functions; the linker left
+      # them beside it as a map (build.rs). The names file made from it goes
+      # beside the exe in the zip and the Store package, and names the
+      # function a part of the app stopped in, in a person's saved diagnostics
+      - name: Name the exe's functions
+        run: cargo run --release --locked -p shikisha-core --bin names -- target/release/SHIKISHA-TERM.map target/release/SHIKISHA-TERM.names
+
       # The zip carries the license of everything the binary is built from, and
       # it has to be the licenses of THIS build. Checking rather than rewriting
       # is deliberate: if the committed file were quietly regenerated here, the
@@ -99,6 +106,15 @@ jobs:
             if (-not (Test-Path $p)) { throw "$f did not reach the staged folder" }
             Write-Host "$f  $((Get-Item $p).Length) bytes"
           }
+
+      # Without them a part that stops is told by numbers nobody can read
+      # back, and nothing at run time says so
+      - name: The staged folder carries the names of the exe's functions
+        shell: pwsh
+        run: |
+          $p = "dist/SHIKISHA-TERM/SHIKISHA-TERM.names"
+          if (-not (Test-Path $p)) { throw "SHIKISHA-TERM.names did not reach the staged folder" }
+          Write-Host "SHIKISHA-TERM.names  $((Get-Item $p).Length) bytes"
 
       - name: Zip
         shell: pwsh
