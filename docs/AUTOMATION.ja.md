@@ -842,7 +842,7 @@ git 欄でサインインするアカウントは、プロジェクトが `git_a
 
 ### タブから同じ命令を使う: `shikisha`
 
-どのタブでも、`PATH` に `shikisha` という命令があります。これはここまでの命令そのもので、入口が違うだけです。`shikisha ask_tab otter "見てもらえる？" "src/p.rs をレビューして"` は `shikisha.ask_tab("otter", "見てもらえる？", "src/p.rs をレビューして")` と同じです。最初の語が命令の名前、残りがその引数です。JSON で書いた引数（`{"want":3}`）はその値として、それ以外は文字列として渡ります。この命令はそのタブの鍵でアプリにつながるので、頼んだことはそのタブの操作として数えられ、そのタブの権限に従います（MCP で AI が呼べる命令を決めているのと同じ権限表です）。そのタブが呼べる命令は `shikisha list` で一覧できます。
+どのタブでも、`PATH` に `shikisha` という命令があります。これはここまでの命令そのもので、入口が違うだけです。`shikisha ask_tab otter "見てもらえる？" "src/p.rs をレビューして"` は `shikisha.ask_tab("otter", "見てもらえる？", "src/p.rs をレビューして")` と同じです。最初の語が命令の名前、残りがその引数です。JSON で書いた引数（`{"want":3}`）はその値として、それ以外は文字列として渡ります。オプションは `--want 3` のように語でも書けます。語で書けば、どのシェルもそのまま渡します。PowerShell は `.cmd` に JSON を渡すときに中の二重引用符を落としますが、落ちた形の `{want:3}` も元の JSON として読みます。単独の `--` の後ろの語は、すべて書いたとおりの引数として渡ります。この命令はそのタブの鍵でアプリにつながるので、頼んだことはそのタブの操作として数えられ、そのタブの権限に従います（MCP で AI が呼べる命令を決めているのと同じ権限表です）。そのタブが呼べる命令は `shikisha list` で一覧できます。
 
 タブの中の AI に教えているのは次の命令です。
 
@@ -870,10 +870,10 @@ shikisha job_open "パーサーを直してレビューを通す"
 shikisha task_add "src/parser.rs の不具合を直す。cargo test が通れば完了。"
 shikisha assign t1 claude            # 作業を <@claude> に割り当てる（報告の仕方も一緒に渡す）
 shikisha inbox wait                  # 依頼元は待つ。報告はここに届く
-shikisha task_add "fix-parser ブランチの修正をレビューする。" '{"waits_on":["t1"]}'
+shikisha task_add "fix-parser ブランチの修正をレビューする。" --waits_on t1
 shikisha assign t2 codex
-shikisha inbox wait '{"dealt":1}'   # 1通目は対応済みと伝え、レビューの報告を待つ
-shikisha inbox '{"dealt":2}'        # レビューの報告も対応済みと伝える
+shikisha inbox wait --dealt 1        # 1通目は対応済みと伝え、レビューの報告を待つ
+shikisha inbox --dealt 2             # レビューの報告も対応済みと伝える
 shikisha let_go a1                   # 担当のタブを、それぞれの作業が終わったら手放す
 shikisha let_go a2
 shikisha job_close "修正とレビューまで完了"
@@ -1263,7 +1263,7 @@ SSHのタブがつながっている先のファイルです。**どのマシン
 | `shikisha.ask_lead("質問", {choices={…}, resume="q1"})` | **担当が依頼元に質問し、答えを待つ。** 待ちが切れても質問は残ります。`resume` で同じ質問の答えを待ち直します |
 | `shikisha.answer("q1", "答え")` | **依頼元が質問に答える** |
 | `shikisha.tell("a1" か "workers" か "workers:idle" か "workers:codex", "文")` | **連絡を送る。** 1人の担当、全員、手すきの担当、特定の CLI の担当に送れます。担当が送ると依頼元に届きます。相手が次に `inbox` を読んだときに届きます |
-| `shikisha.inbox({wait=true, dealt=12, kinds={…}, peek=true})` | **連絡を読む。** 依頼元は依頼の、担当は割り当ての、それ以外のタブは自分の受け箱を読みます。まだ対応していない、いちばん古い連絡（最大25件）を渡し、`dealt` でその受け渡しを指すまで同じものを渡し直します。`wait` は連絡が届くまで待ちます（`wait_ms` を渡さなければ95秒）。`kinds` は、どの種類で起きるかを決めます |
+| `shikisha.inbox({wait=true, dealt=12, kinds={…}, peek=true})` | **連絡を読む。** 依頼元は依頼の、担当は割り当ての、それ以外のタブは自分の受け箱を読みます。まだ対応していない、いちばん古い連絡（最大25件）を渡し、`dealt` でその受け渡しを指すまで同じものを渡し直します。分からない語やオプションを渡すと、受け取ったものを示して断ります。`wait` は連絡が届くまで待ちます（`wait_ms` を渡さなければ95秒）。`kinds` は、どの種類で起きるかを決めます |
 | `shikisha.decision_open("t1", "問い", {choices={…}, to="person"})` | **作業を判断待ちにする。** `to="person"` なら人に通知し、依頼の一覧に選択肢を出します。決まった判断は依頼元の受け箱に届きます |
 | `shikisha.decision_make("d1", "選んだもの")` | **依頼元が自分の判断を決める** |
 | `shikisha.let_go("a1")` | **割り当てが終わった担当のタブを手放す。** この依頼で開き、人が入力していないタブなら閉じ、それ以外は残します（残した理由を返します） |

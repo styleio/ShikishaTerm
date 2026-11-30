@@ -47,6 +47,9 @@ use db::{Assignment, Store};
 /// the runtime's, which wait for the folder to be made or to be gone)
 pub const HELD: [&str; 5] = ["assign", "inbox", "ask_lead", "worktree_add", "worktree_remove"];
 
+/// The options `inbox` reads; any other is refused rather than passed over
+const INBOX_OPTIONS: [&str; 9] = ["wait", "wait_ms", "timeout_ms", "peek", "kinds", "types", "dealt", "ack", "job"];
+
 /// Every command this module answers
 pub const METHODS: [&str; 17] = [
     "job_open",
@@ -1456,6 +1459,22 @@ impl Orchestra {
         let me = Self::caller_id(me)?.clone();
         let o = options(&c.params);
         let w = words(&c.params);
+        // What it does not understand is refused, with what came: a word it
+        // passed over left the mail it was to mark dealt with coming back for
+        // ever, hiding all that came after it (2026-11-30, PowerShell had
+        // taken the quotes out of `'{"dealt":668}'`)
+        let how = || format!("{}, or {}", cmd(&["inbox", "[wait|peek]"]), cmd(&["inbox", "--dealt", "<handover>"]));
+        if let Some(v) = w.iter().find(|v| !matches!(v.as_str(), Some("wait" | "peek"))) {
+            let said = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+            return Err(format!("inbox does not understand `{said}`: {}", how()));
+        }
+        if let Some(k) = o.keys().find(|k| !INBOX_OPTIONS.contains(&k.as_str())) {
+            return Err(format!("inbox has no option `{k}` (it has {}): {}", INBOX_OPTIONS.join(", "), how()));
+        }
+        let dealt = match option(&o, &["dealt", "ack"]) {
+            None => None,
+            Some(v) => Some(number(v, 'h').ok_or_else(|| format!("dealt names a handover by its number, not `{v}`: {}", how()))?),
+        };
         let wants_wait = o.get("wait").and_then(Value::as_bool).unwrap_or(false)
             || o.contains_key("wait_ms")
             || w.iter().any(|v| v.as_str() == Some("wait"));
@@ -1463,7 +1482,6 @@ impl Orchestra {
         let wake: Option<Vec<String>> = option(&o, &["kinds", "types"]).map(|t| strings(Some(t)));
         let role = self.inbox_of(&me, c.incarnation, &o)?;
         let own = db::tab_box(&me.uid);
-        let dealt = option(&o, &["dealt", "ack"]).and_then(|v| number(v, 'h'));
         let store = self.store()?;
         if let Some(h) = dealt {
             // The handover is the tab's own box's or its role's, whichever
@@ -1556,7 +1574,10 @@ impl Orchestra {
     }
 
     fn handed(h: &db::Handover, then_wait: bool) -> Value {
-        let dealt = format!("'{{\"dealt\":{}}}'", h.id);
+        // As words: no shell takes anything out of them, where PowerShell
+        // takes the quotes out of JSON handed to a `.cmd`
+        let id = h.id.to_string();
+        let dealt = ["--dealt", id.as_str()];
         let mut next: Vec<String> = Vec::new();
         for m in &h.mail {
             if m.kind == "question" {
@@ -1564,9 +1585,9 @@ impl Orchestra {
             }
         }
         next.push(if then_wait {
-            format!("{} -- once you have acted on every piece of mail above", cmd(&["inbox", "wait", &dealt]))
+            format!("{} -- once you have acted on every piece of mail above", cmd(&[&["inbox", "wait"][..], &dealt].concat()))
         } else {
-            format!("{} -- once you have acted on these", cmd(&["inbox", &dealt]))
+            format!("{} -- once you have acted on these", cmd(&[&["inbox"][..], &dealt].concat()))
         });
         json!({
             "handover": h.id,

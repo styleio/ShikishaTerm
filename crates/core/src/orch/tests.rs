@@ -143,6 +143,38 @@ fn the_whole_loop_implement_review_fix_close() {
     assert_eq!(w.ok("lead", "job_close", vec![json!("done")])["state"], "closed");
 }
 
+/// What the inbox does not understand is refused with what came, never passed
+/// over: PowerShell took the quotes out of `'{"dealt":668}'`, the word was
+/// passed over, and the mail came back for ever, hiding what came after it
+#[test]
+fn the_inbox_refuses_what_it_does_not_understand() {
+    let mut w = World::new();
+    w.ok("lead", "job_open", vec![json!("x")]);
+    w.ok("lead", "task_add", vec![json!("a")]);
+    w.assign("t1", "claude");
+    w.ok("claude", "report", vec![json!("done"), json!("Did it."), json!("ok"), json!("nothing")]);
+    let got = w.ok("lead", "inbox", vec![]);
+    let h = got["handover"].as_i64().unwrap();
+    // Told how to say it is dealt with in words no shell takes anything out of
+    let next = got["next"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string();
+    assert!(next.starts_with(&format!("shikisha inbox wait --dealt {h} ")), "{next}");
+
+    let e = w.err("lead", "inbox", vec![json!(format!("{{dealt:{h}}}"))]);
+    assert!(e.contains(&format!("`{{dealt:{h}}}`")) && e.contains("--dealt <handover>"), "{e}");
+    let e = w.err("lead", "inbox", vec![json!({"delt": h})]);
+    assert!(e.contains("no option `delt`") && e.contains("dealt"), "{e}");
+    let e = w.err("lead", "inbox", vec![json!({"dealt": "the last one"})]);
+    assert!(e.contains("by its number") && e.contains("the last one"), "{e}");
+    let e = w.err("lead", "inbox", vec![json!({"dealt": h + 1000})]);
+    assert!(e.contains(&format!("no handover {}", h + 1000)), "{e}");
+    // None of those marked it: it is still the one handed over
+    let again = w.ok("lead", "inbox", vec![]);
+    assert_eq!((again["handover"].as_i64(), again["again"].as_bool()), (Some(h), Some(true)));
+    // Said so it is understood, it is dealt with
+    let done = w.ok("lead", "inbox", vec![json!({"dealt": h})]);
+    assert_eq!(done["state"], "NOTHING YET", "{done}");
+}
+
 #[test]
 fn a_report_from_a_restarted_tab_is_not_the_one_asked_for() {
     let mut w = World::new();

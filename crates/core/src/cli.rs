@@ -11,8 +11,9 @@
 //! to the same code. Nothing here knows what any command does, so a command
 //! added for Lua is a command here the moment it exists, and the permission
 //! table decides what this tab may call, as it does for every other caller.
-//! An argument written as JSON (`{"want":3}`) is handed over as that value;
-//! every other one is a string.
+//! An argument written as JSON (`{"want":3}`) is handed over as that value,
+//! and so is an option written as words (`--want 3`), which no shell takes
+//! anything out of; every other one is a string.
 //!
 //! A command rather than an MCP server for the same reason the skill that
 //! explains it is written only on the person's say-so: registering a server
@@ -96,7 +97,8 @@ fn skill(topic: Option<&str>, out: &mut impl std::io::Write, err: &mut impl std:
 fn usage() -> &'static str {
     "Usage: shikisha COMMAND [ARGUMENT...]
   Runs the SHIKISHA-TERM command of that name -- the one Lua calls shikisha.COMMAND --
-  for this tab. An argument written as JSON ({\"want\":3}) is passed as that value.
+  for this tab. An argument written as JSON ({\"want\":3}) is passed as that value;
+  an option can also be written as words (--want 3), which every shell passes as written.
     shikisha ask_tab ID \"a line\" \"what to do\"   -- hand work to the AI in <@ID>, print its reply; the line is
                                                     what the chat shows (one short line, like to a colleague)
     shikisha tab_run ID \"a command\"                -- run a command in the terminal <@ID>, print its output
@@ -105,7 +107,7 @@ fn usage() -> &'static str {
     shikisha react ID 👍                            -- mark the last line <@ID> said (👍 ❤️ 🎉 👀 ✅ ❓)
     shikisha share commit|pr|file|url WHAT [TITLE]  -- show the others a commit, a pull request, a file or a page
     shikisha tab_list                               -- the tabs of this desk
-    shikisha tab_conversation ID '{\"want\":3}'      -- the last things said in <@ID>'s conversation
+    shikisha tab_conversation ID --want 3           -- the last things said in <@ID>'s conversation
     shikisha adr_list                               -- where this project keeps its decision records, and each one's status
     shikisha list                                   -- every command this tab may call
     shikisha skill                                  -- print the skill that explains this to an AI
@@ -115,28 +117,208 @@ fn usage() -> &'static str {
 
 /// One argument as the command is handed it: JSON when it is written as a
 /// JSON object or list, a string otherwise -- so a request that happens to be
-/// a number is still a request
+/// a number is still a request. An object or a list whose quotes were taken
+/// out on the way ([`unquoted`]) is read as the one written
 fn argument(arg: &str) -> Value {
     let t = arg.trim_start();
-    if (t.starts_with('{') || t.starts_with('['))
-        && let Ok(v) = serde_json::from_str(arg)
-    {
-        return v;
+    if t.starts_with('{') || t.starts_with('[') {
+        if let Ok(v) = serde_json::from_str(arg) {
+            return v;
+        }
+        if let Some(v) = unquoted(arg) {
+            return v;
+        }
     }
     json!(arg)
 }
 
-/// The arguments of `command`. A hand-off that names no wait of its own is
-/// given this command's, so it answers before the AI's shell gives up on it
+/// JSON written with its quotes taken out: `{dealt:668}` for
+/// `{"dealt":668}`. PowerShell hands a `.cmd` -- the shim on a tab's PATH is
+/// one -- what was quoted inside a quoted argument with its quotes gone, and
+/// the command that said a handover was dealt with said nothing at all
+/// (2026-11-30). A bare word is a number, `true`, `false` or `null` when it
+/// reads as one and text otherwise; a quote that did come through is read as
+/// JSON. `None` when it does not read as that either: the argument is then
+/// text, as it was written
+fn unquoted(s: &str) -> Option<Value> {
+    let mut p = Bare { s, at: 0 };
+    let v = p.value(0)?;
+    p.skip();
+    (p.at == s.len()).then_some(v)
+}
+
+/// Reads [`unquoted`]
+struct Bare<'a> {
+    s: &'a str,
+    at: usize,
+}
+
+impl Bare<'_> {
+    /// How deep an object or a list may go in another
+    const DEEPEST: usize = 16;
+
+    fn rest(&self) -> &str {
+        &self.s[self.at..]
+    }
+
+    fn skip(&mut self) {
+        let left = self.rest().trim_start().len();
+        self.at = self.s.len() - left;
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        self.skip();
+        if self.rest().starts_with(c) {
+            self.at += c.len_utf8();
+            return true;
+        }
+        false
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Value> {
+        if depth > Self::DEEPEST {
+            return None;
+        }
+        if self.eat('{') {
+            let mut m = serde_json::Map::new();
+            if self.eat('}') {
+                return Some(Value::Object(m));
+            }
+            loop {
+                let key = match self.word(&[':', ',', '}', ']'])? {
+                    Value::String(k) => k,
+                    other => other.to_string(),
+                };
+                if !self.eat(':') {
+                    return None;
+                }
+                m.insert(key, self.value(depth + 1)?);
+                if self.eat('}') {
+                    return Some(Value::Object(m));
+                }
+                if !self.eat(',') {
+                    return None;
+                }
+            }
+        }
+        if self.eat('[') {
+            let mut a = Vec::new();
+            if self.eat(']') {
+                return Some(Value::Array(a));
+            }
+            loop {
+                a.push(self.value(depth + 1)?);
+                if self.eat(']') {
+                    return Some(Value::Array(a));
+                }
+                if !self.eat(',') {
+                    return None;
+                }
+            }
+        }
+        self.word(&[',', '}', ']'])
+    }
+
+    /// A word, up to the first of `ends`
+    fn word(&mut self, ends: &[char]) -> Option<Value> {
+        self.skip();
+        if self.rest().starts_with('"') {
+            let mut read = serde_json::Deserializer::from_str(self.rest()).into_iter::<Value>();
+            let v = read.next()?.ok()?;
+            self.at += read.byte_offset();
+            return v.is_string().then_some(v);
+        }
+        let rest = &self.s[self.at..];
+        let end = rest.find(|c| ends.contains(&c)).unwrap_or(rest.len());
+        let w = rest[..end].trim();
+        if w.is_empty() || w.contains(['{', '[', '"']) {
+            return None;
+        }
+        self.at += end;
+        Some(scalar(w))
+    }
+}
+
+/// A word as a number, `true`, `false` or `null` when it reads as one, and
+/// as text otherwise
+fn scalar(w: &str) -> Value {
+    match serde_json::from_str::<Value>(w) {
+        Ok(v @ (Value::Number(_) | Value::Bool(_) | Value::Null)) => v,
+        _ => json!(w),
+    }
+}
+
+/// `--name` or `--name=value`: an option written as a word, which no shell
+/// takes anything out of. The name is the option's, in lower case, digits
+/// and `_`; anything else starting `--` is an argument as it was written
+fn named(arg: &str) -> Option<(&str, Option<&str>)> {
+    let rest = arg.strip_prefix("--")?;
+    let (name, value) = match rest.split_once('=') {
+        Some((n, v)) => (n, Some(v)),
+        None => (rest, None),
+    };
+    let fits = name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    fits.then_some((name, value))
+}
+
+/// The arguments of `command`. An option can be written as JSON
+/// (`'{"dealt":668}'`) or as words (`--dealt 668`, `--dealt=668`); a `--name`
+/// with no value -- last, or before another option -- is `true`, and after a
+/// lone `--` every word is an argument as written. A hand-off that names no
+/// wait of its own is given this command's, so it answers before the AI's
+/// shell gives up on it
 fn arguments(command: &str, args: &[String]) -> Vec<Value> {
-    let mut params: Vec<Value> = args.iter().map(|a| argument(a)).collect();
+    let mut params: Vec<Value> = Vec::new();
+    let mut options = serde_json::Map::new();
+    let mut as_written = false;
+    let mut words = args.iter().peekable();
+    while let Some(a) = words.next() {
+        if !as_written && a == "--" {
+            as_written = true;
+            continue;
+        }
+        let Some((name, value)) = (!as_written).then(|| named(a)).flatten() else {
+            params.push(argument(a));
+            continue;
+        };
+        let value = match value {
+            Some(v) => argument_value(v),
+            None => match words.peek() {
+                Some(next) if named(next).is_none() && next.as_str() != "--" => {
+                    argument_value(words.next().map(String::as_str).unwrap_or_default())
+                }
+                _ => json!(true),
+            },
+        };
+        options.insert(name.to_string(), value);
+    }
+    let written = params.iter().any(Value::is_object);
     // Where the options go: after the tab and what to do, and for an ask
     // after its line as well
     let options_at = if command == "ask_tab" { 3 } else { 2 };
-    if crate::asktab::HELD.contains(&command) && params.len() == options_at {
-        params.push(json!({"timeout_ms": WAIT_MS}));
+    if crate::asktab::HELD.contains(&command) && !written && params.len() == options_at {
+        options.entry("timeout_ms").or_insert(json!(WAIT_MS));
+    }
+    if !options.is_empty() {
+        // The command reads the last object it is given: options written
+        // both ways go in that one, the words' over the JSON's
+        match params.iter_mut().rev().find_map(Value::as_object_mut) {
+            Some(o) => o.extend(options),
+            None => params.push(Value::Object(options)),
+        }
     }
     params
+}
+
+/// The value of an option written as a word: JSON where it is an object or
+/// a list, a number, `true`, `false` or `null` where it reads as one, text
+/// otherwise
+fn argument_value(v: &str) -> Value {
+    match argument(v) {
+        Value::String(s) => scalar(&s),
+        other => other,
+    }
 }
 
 /// One call to the app, printed for an AI
@@ -429,6 +611,70 @@ mod tests {
         );
         assert_eq!(arguments("send_to_tab", &s(&["otter", "42"])), vec![json!("otter"), json!("42")]);
         assert_eq!(arguments("send_to_tab", &s(&["otter", "{not json"])), vec![json!("otter"), json!("{not json")]);
+    }
+
+    /// An option written as words is the same option as one written as JSON,
+    /// and no shell takes anything out of it
+    #[test]
+    fn an_option_can_be_written_as_words() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(arguments("inbox", &s(&["--dealt", "668"])), vec![json!({"dealt": 668})]);
+        assert_eq!(arguments("inbox", &s(&["wait", "--dealt=h668"])), vec![json!("wait"), json!({"dealt": "h668"})]);
+        // With no value, last or before another, it is `true`
+        assert_eq!(arguments("inbox", &s(&["--wait", "--dealt", "5"])), vec![json!({"wait": true, "dealt": 5})]);
+        assert_eq!(arguments("inbox", &s(&["--peek"])), vec![json!({"peek": true})]);
+        // A list or an object as the value
+        assert_eq!(
+            arguments("task_add", &s(&["a piece", "--waits_on", r#"["t1"]"#])),
+            vec![json!("a piece"), json!({"waits_on": ["t1"]})]
+        );
+        // Written both ways: one object, the words' over the JSON's
+        assert_eq!(
+            arguments("tab_conversation", &s(&["otter", r#"{"want":3,"from":1}"#, "--want", "5"])),
+            vec![json!("otter"), json!({"want": 5, "from": 1})]
+        );
+        // A hand-off given options as words still answers before the shell gives up
+        assert_eq!(
+            arguments("tab_run", &s(&["sh", "make", "--quiet"])),
+            vec![json!("sh"), json!("make"), json!({"quiet": true, "timeout_ms": WAIT_MS})]
+        );
+        assert_eq!(
+            arguments("tab_run", &s(&["sh", "make", "--timeout_ms", "5000"])),
+            vec![json!("sh"), json!("make"), json!({"timeout_ms": 5000})]
+        );
+        // Not an option's name, or after a lone `--`: as written
+        assert_eq!(
+            arguments("send_to_tab", &s(&["otter", "--Help", "--x-y", "-- spaced"])),
+            vec![json!("otter"), json!("--Help"), json!("--x-y"), json!("-- spaced")]
+        );
+        assert_eq!(
+            arguments("send_to_tab", &s(&["otter", "--", "--version", "--"])),
+            vec![json!("otter"), json!("--version"), json!("--")]
+        );
+    }
+
+    /// PowerShell hands a `.cmd` `'{"dealt":668}'` as `{dealt:668}`: read as
+    /// what was written, and what does not read so is text as before
+    #[test]
+    fn json_whose_quotes_were_taken_out_is_read_as_written() {
+        assert_eq!(argument("{dealt:668}"), json!({"dealt": 668}));
+        assert_eq!(argument("{want:3}"), json!({"want": 3}));
+        assert_eq!(
+            argument("{choices:[yes,no],to:person}"),
+            json!({"choices": ["yes", "no"], "to": "person"})
+        );
+        assert_eq!(argument("{waits_on:[t1, t2], wait:true, x:null}"), json!({"waits_on": ["t1", "t2"], "wait": true, "x": null}));
+        assert_eq!(argument("{folder:C:/work/app}"), json!({"folder": "C:/work/app"}));
+        // A quote that did come through is read as JSON
+        assert_eq!(argument(r#"{title:"a, b"}"#), json!({"title": "a, b"}));
+        assert_eq!(argument("{}"), json!({}));
+        assert_eq!(argument("[1, 2]"), json!([1, 2]));
+        // Not that shape: text, as written
+        for text in ["{not json", "[WIP] fix the parser", "{a}", "{a:}", "{:1}", "{a:1,}", "{a:1} and more", "[a,,b]", "{a:{b:1}"] {
+            assert_eq!(argument(text), json!(text), "{text}");
+        }
+        let deep = format!("{}a{}", "[".repeat(40), "]".repeat(40));
+        assert_eq!(argument(&deep), json!(deep), "too deep is text");
     }
 
     #[test]
