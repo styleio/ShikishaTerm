@@ -76,7 +76,10 @@ fn string_arg(args: &[Value], i: usize) -> Result<String, String> {
 /// One path, or several
 fn paths(v: Option<&Value>) -> Result<Vec<String>, String> {
     match v {
-        Some(Value::String(s)) => Ok(vec![s.clone()]),
+        // `shikisha git_stage otter '["a.txt","b.txt"]'` from PowerShell
+        // arrives as `[a.txt,b.txt]`: the files it was. A file whose name is
+        // written like that is passed as a list of one
+        Some(Value::String(s)) => Ok(crate::cli::lost_list(s).unwrap_or_else(|| vec![s.clone()])),
         Some(Value::Array(a)) => a
             .iter()
             .map(|p| p.as_str().map(str::to_string).ok_or_else(|| crate::i18n::t("err.git.paths")))
@@ -292,4 +295,23 @@ pub fn call(
         }
         other => return Err(format!("{other} is not a git panel call")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The files to stage, as a list, as one file, or as a list whose quotes
+    /// PowerShell took out on the way
+    #[test]
+    fn the_files_are_read_however_they_came() {
+        let v = |x: Value| paths(Some(&x)).unwrap();
+        assert_eq!(v(json!(["a.txt", "b.txt"])), ["a.txt", "b.txt"]);
+        assert_eq!(v(json!("a.txt")), ["a.txt"]);
+        assert_eq!(v(json!("[a.txt,b.txt]")), ["a.txt", "b.txt"]);
+        // One word in brackets is a file of that name: a folder named [slug]
+        assert_eq!(v(json!("[slug]")), ["[slug]"]);
+        assert_eq!(v(json!(["[a.txt,b.txt]"])), ["[a.txt,b.txt]"], "a list of one is that one file");
+        assert!(paths(None).is_err() && paths(Some(&json!([1]))).is_err());
+    }
 }

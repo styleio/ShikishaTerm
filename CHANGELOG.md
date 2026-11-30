@@ -231,8 +231,10 @@ once it reaches its first tagged release.
 - **`shikisha git_stage otter '["a.txt","b.txt"]'` stages both files from
   PowerShell too.** PowerShell hands the tab's `shikisha` the list as
   `[a.txt,b.txt]`, without its quotes, and the command looked for one file
-  of that name. A list of two or more words that lost its quotes is now read
-  as the list it was; one word in brackets, such as `[WIP]`, stays text.
+  of that name. Staging, unstaging and throwing away changes now read a list
+  of two or more words that lost its quotes as the list it was; one word in
+  brackets, such as a folder named `[slug]`, is still that one file. Every
+  other command is handed the text as it was written.
 - **A background process left over from before the app's data was cleared
   no longer keeps every terminal from opening.** After the app was reset,
   or taken off and put on again, the process that keeps this PC's terminals

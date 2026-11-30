@@ -130,28 +130,29 @@ fn argument(arg: &str) -> Value {
         if let Some(v) = unquoted(arg).filter(|v| v.as_object().is_some_and(|o| o.keys().all(|k| option_name(k)))) {
             return v;
         }
-        // A list of two or more single words, such as the files
-        // `["a.txt","b.txt"]` handed over as `[a.txt,b.txt]`: no shell test
-        // or bracketed line is written that way. One word in brackets
-        // (`[WIP]`, a folder named `[slug]`) stays the text it is
-        if let Some(v) = unquoted(arg).filter(words) {
-            return v;
-        }
     }
     json!(arg)
 }
 
-/// Two or more items, each a word: a number, `true`, `false`, `null` or
-/// text with no space in it
-fn words(v: &Value) -> bool {
-    v.as_array().is_some_and(|a| {
-        a.len() >= 2
-            && a.iter().all(|i| match i {
-                Value::String(s) => !s.contains(char::is_whitespace),
-                Value::Number(_) | Value::Bool(_) | Value::Null => true,
-                _ => false,
-            })
-    })
+/// A list of words whose quotes were taken out on the way, read back for a
+/// command that takes a list where a text came: `[a.txt,b.txt]` for
+/// `["a.txt","b.txt"]`. Two or more items, each a word with no space in it,
+/// kept as it was written. Only the command knows that it wants a list --
+/// here, `[x,y]` is just as likely a line for a Python prompt -- so this
+/// door leaves the argument as text and the command asks this
+pub(crate) fn lost_list(s: &str) -> Option<Vec<String>> {
+    let Value::Array(a) = unquoted(s.trim())? else {
+        return None;
+    };
+    let items: Vec<String> = a
+        .iter()
+        .map(|i| match i {
+            Value::String(w) => Some(w.clone()),
+            Value::Number(_) | Value::Bool(_) | Value::Null => Some(i.to_string()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (items.len() >= 2 && items.iter().all(|w| !w.contains(char::is_whitespace))).then_some(items)
 }
 
 /// JSON written with its quotes taken out: `{dealt:668}` for
@@ -728,16 +729,18 @@ mod tests {
         ] {
             assert_eq!(argument(text), json!(text), "{text}");
         }
-        // A list of files that lost its quotes is the list it was
-        assert_eq!(argument("[a.txt,b.txt]"), json!(["a.txt", "b.txt"]));
-        assert_eq!(argument("[src/a.rs, docs/b.md, 3]"), json!(["src/a.rs", "docs/b.md", 3]));
+        // A list of words is still text here: `[x,y]` may be a line for a
+        // Python prompt. A command that takes a list reads it back itself
+        assert_eq!(argument("[a.txt,b.txt]"), json!("[a.txt,b.txt]"));
+        assert_eq!(argument("[os.getcwd(),sys.version]"), json!("[os.getcwd(),sys.version]"));
+        assert_eq!(lost_list("[a.txt,b.txt]"), Some(vec!["a.txt".to_string(), "b.txt".to_string()]));
         assert_eq!(
-            arguments("git_stage", &["otter".to_string(), "[a.txt,b.txt]".to_string()]),
-            vec![json!("otter"), json!(["a.txt", "b.txt"])]
+            lost_list(" [src/a.rs, docs/b.md, 007, 3] "),
+            Some(["src/a.rs", "docs/b.md", "007", "3"].map(String::from).to_vec())
         );
         // ...but not a line with spaces in an item, one item alone, or a list in a list
-        for text in ["[WIP, fix the parser]", "[slug]", "[[a,b],c]", "[a,b] more", "[a,{b:1}]"] {
-            assert_eq!(argument(text), json!(text), "{text}");
+        for text in ["[WIP, fix the parser]", "[slug]", "[[a,b],c]", "[a,b] more", "[a,{b:1}]", "a.txt", "[]"] {
+            assert_eq!(lost_list(text), None, "{text}");
         }
         let deep = format!("{}a{}", "[".repeat(40), "]".repeat(40));
         assert_eq!(argument(&deep), json!(deep), "too deep is text");
