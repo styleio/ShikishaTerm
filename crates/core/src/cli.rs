@@ -134,12 +134,11 @@ fn argument(arg: &str) -> Value {
     json!(arg)
 }
 
-/// A list of words whose quotes were taken out on the way, read back for a
-/// command that takes a list where a text came: `[a.txt,b.txt]` for
-/// `["a.txt","b.txt"]`. Two or more items, each a word with no space in it,
-/// kept as it was written. Only the command knows that it wants a list --
-/// here, `[x,y]` is just as likely a line for a Python prompt -- so this
-/// door leaves the argument as text and the command asks this
+/// The words of what reads as a list whose quotes were taken out on the way:
+/// `[a.txt,b.txt]` for `["a.txt","b.txt"]`. Two or more items, each a word
+/// with no space in it, as written. Only a command knows that it wants a
+/// list -- here, `[x,y]` is just as likely a line for a Python prompt -- so
+/// this door leaves the argument as text and the command asks this
 pub(crate) fn lost_list(s: &str) -> Option<Vec<String>> {
     let inner = s.trim().strip_prefix('[')?.strip_suffix(']')?;
     // Each word exactly as written: `1.10` is a file, not the number 1.1

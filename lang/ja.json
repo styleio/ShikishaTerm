@@ -5034,6 +5034,7 @@
   "err.git.nothing_to_describe": "説明するものがまだありません",
   "err.git.empty_run": "git_run に渡すコマンドが空です",
   "err.git.paths": "パスは1つなら文字列、複数ならテーブルで渡してください",
+  "err.git.paths_lost_quotes": "{got} は、途中で引用符が外されたファイルのリストとして読めます（PowerShell が外します）。このままでは、ファイル名の中のカンマとファイルの区切りのカンマを見分けられません。ファイルを1つずつ別の語で渡してください: shikisha {cmd} TAB a.txt b.txt",
   "sftp.here": "この PC",
   "sftp.there": "サーバー",
   "sftp.settings": "この接続の設定",

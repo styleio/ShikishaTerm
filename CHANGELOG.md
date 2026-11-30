@@ -228,13 +228,14 @@ once it reaches its first tagged release.
   no longer builds every pattern of the AI's profile to find its name, and
   what is read out of the settings on every frame is no longer a copy of
   all of them.
-- **`shikisha git_stage otter '["a.txt","b.txt"]'` stages both files from
-  PowerShell too.** PowerShell hands the tab's `shikisha` the list as
-  `[a.txt,b.txt]`, without its quotes, and the command looked for one file
-  of that name. Staging, unstaging and throwing away changes now read a list
-  of two or more words that lost its quotes as the list it was; one word in
-  brackets, such as a folder named `[slug]`, is still that one file. Every
-  other command is handed the text as it was written.
+- **Several files can be staged from PowerShell.** PowerShell hands the
+  tab's `shikisha` a list such as `["a.txt","b.txt"]` as `[a.txt,b.txt]`,
+  without its quotes, and the command looked for one file of that name. Staging, unstaging and throwing away changes now say so and
+  how to write it instead -- each file as a word of its own,
+  `shikisha git_stage otter a.txt b.txt` -- rather than guess where a name
+  with a comma in it ends. One word in brackets, such as a folder named
+  `[slug]`, is still that one file, and every other command is handed the
+  text as it was written.
 - **A background process left over from before the app's data was cleared
   no longer keeps every terminal from opening.** After the app was reset,
   or taken off and put on again, the process that keeps this PC's terminals

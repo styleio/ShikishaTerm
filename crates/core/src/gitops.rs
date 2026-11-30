@@ -73,19 +73,32 @@ fn string_arg(args: &[Value], i: usize) -> Result<String, String> {
         .ok_or_else(|| crate::i18n::t("err.git.bad_argument"))
 }
 
-/// One path, or several
-fn paths(v: Option<&Value>) -> Result<Vec<String>, String> {
-    match v {
-        // `shikisha git_stage otter '["a.txt","b.txt"]'` from PowerShell
-        // arrives as `[a.txt,b.txt]`: the files it was. A file whose name is
-        // written like that is passed as a list of one
-        Some(Value::String(s)) => Ok(crate::cli::lost_list(s).unwrap_or_else(|| vec![s.clone()])),
-        Some(Value::Array(a)) => a
+/// The files a call names: one as a text, several as a list, or several
+/// as texts one after another (`shikisha git_stage otter a.txt b.txt`, which
+/// no shell takes anything out of). A text that reads as a list whose quotes
+/// were taken out on the way -- PowerShell hands `'["a,b.csv","c.txt"]'` on
+/// as `[a,b.csv,c.txt]` -- is refused rather than guessed at: the commas
+/// that were in a name can no longer be told from the ones between names,
+/// and throwing away the wrong file cannot be undone
+fn paths(command: &str, args: &[Value]) -> Result<Vec<String>, String> {
+    let named: Vec<&Value> = args.iter().take_while(|v| !v.is_object()).collect();
+    let files: Vec<String> = match named.as_slice() {
+        [Value::Array(a)] => a
             .iter()
             .map(|p| p.as_str().map(str::to_string).ok_or_else(|| crate::i18n::t("err.git.paths")))
-            .collect(),
-        _ => Err(crate::i18n::t("err.git.paths")),
+            .collect::<Result<_, _>>()?,
+        [] => return Err(crate::i18n::t("err.git.paths")),
+        several => several
+            .iter()
+            .map(|p| p.as_str().map(str::to_string).ok_or_else(|| crate::i18n::t("err.git.paths")))
+            .collect::<Result<_, _>>()?,
+    };
+    if (named.len() > 1 || !named[0].is_array())
+        && let Some(got) = files.iter().find(|f| crate::cli::lost_list(f).is_some())
+    {
+        return Err(crate::i18n::tp("err.git.paths_lost_quotes", &[("got", got), ("cmd", command)]));
     }
+    Ok(files)
 }
 
 /// The `encoding` a call was given: none, or empty, is "work out what each
@@ -216,17 +229,18 @@ pub fn call(
             }
         },
         "git_stage" => {
-            crate::git::stage(dir, &paths(args.first())?).map_err(e)?;
+            crate::git::stage(dir, &paths(method, args)?).map_err(e)?;
             Value::Null
         }
         "git_unstage" => {
-            crate::git::unstage(dir, &paths(args.first())?).map_err(e)?;
+            crate::git::unstage(dir, &paths(method, args)?).map_err(e)?;
             Value::Null
         }
         // Throwing a change away; `plan` answers with the commands only
         "git_discard" => {
-            let files = paths(args.first())?;
-            let o = opt(args, 1);
+            let files = paths(method, args)?;
+            // The options follow the files, however many were named
+            let o = args.iter().rev().find_map(Value::as_object);
             let (staged, plan) = (flag(o, "staged"), flag(o, "plan"));
             let said = match plan {
                 true => crate::git::said(&crate::git::discard_steps(dir, &files, staged)),
@@ -305,14 +319,20 @@ mod tests {
     /// PowerShell took out on the way
     #[test]
     fn the_files_are_read_however_they_came() {
-        let v = |x: Value| paths(Some(&x)).unwrap();
-        assert_eq!(v(json!(["a.txt", "b.txt"])), ["a.txt", "b.txt"]);
-        assert_eq!(v(json!("a.txt")), ["a.txt"]);
-        assert_eq!(v(json!("[a.txt,b.txt]")), ["a.txt", "b.txt"]);
-        assert_eq!(v(json!("[1.10,README.md]")), ["1.10", "README.md"], "a name that reads as a number is kept as written");
+        let v = |x: &[Value]| paths("git_stage", x);
+        assert_eq!(v(&[json!(["a.txt", "b.txt"])]).unwrap(), ["a.txt", "b.txt"]);
+        assert_eq!(v(&[json!("a.txt")]).unwrap(), ["a.txt"]);
+        // Several texts, then the options
+        assert_eq!(v(&[json!("a,b.csv"), json!("c.txt"), json!({"plan": true})]).unwrap(), ["a,b.csv", "c.txt"]);
         // One word in brackets is a file of that name: a folder named [slug]
-        assert_eq!(v(json!("[slug]")), ["[slug]"]);
-        assert_eq!(v(json!(["[a.txt,b.txt]"])), ["[a.txt,b.txt]"], "a list of one is that one file");
-        assert!(paths(None).is_err() && paths(Some(&json!([1]))).is_err());
+        assert_eq!(v(&[json!("[slug]")]).unwrap(), ["[slug]"]);
+        assert_eq!(v(&[json!(["[a,b.csv,c.txt]"])]).unwrap(), ["[a,b.csv,c.txt]"], "a real list is taken as written");
+        // A list that lost its quotes is not guessed at: a comma may be a name's
+        for lost in ["[a,b.csv,c.txt]", "[1.10,README.md]"] {
+            let why = v(&[json!(lost)]).unwrap_err();
+            assert!(why.contains(lost) && why.contains("git_stage"), "{why}");
+        }
+        assert!(v(&[json!("a.txt"), json!("[x,y]")]).is_err());
+        assert!(v(&[]).is_err() && v(&[json!([1])]).is_err() && v(&[json!({"plan": true})]).is_err());
     }
 }

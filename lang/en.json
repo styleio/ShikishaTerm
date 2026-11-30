@@ -5072,6 +5072,7 @@
   "err.git.nothing_to_describe": "There is nothing to describe yet",
   "err.git.empty_run": "git_run needs something to run",
   "err.git.paths": "Pass one path as a string, or several in a table",
+  "err.git.paths_lost_quotes": "{got} reads as a list of files whose quotes were taken out on the way (PowerShell does this), so a comma in a name can no longer be told from one between names. Name each file as a word of its own: shikisha {cmd} TAB a.txt b.txt",
   "sftp.here": "This PC",
   "sftp.there": "The server",
   "sftp.settings": "Settings for this connection",
