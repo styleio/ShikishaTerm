@@ -3463,6 +3463,7 @@
   "err.aiconn.claude_api": "Claude Code speaks only the Anthropic-compatible API (Messages), and the connection “{name}” is set to another. If the service answers that API too, set the connection’s API to Anthropic-compatible under Settings › AI agents › AI providers; Try the connection there says whether it does",
   "err.aiconn.settings_flag": "This tab’s command already gives Claude Code settings with --settings, and a tab working through a connection is started with settings of its own. Take --settings out of the command, or leave the connection empty",
   "err.aiconn.write": "The settings for Claude Code to work through the connection could not be written: {why}",
+  "err.aiconn.two_keys": "The connection “{name}” sends one key as Authorization: Bearer and another as x-api-key. Claude Code and OpenCode send a connection one key, so this tab cannot use it. Use a connection that needs one key",
   "err.model.bad_line": "Write \"model {line}\" as \"model provider/model-name\".",
   "err.remote.fixed_short": "Remote not started: the fixed token is too short ({n}+ characters). Fix it under Settings > Phone",
   "err.remote.no_port": "Could not get the port",

@@ -61,10 +61,15 @@ const other = http.createServer((q, r) => { strayed.push(`${q.method} ${q.url}`)
 await new Promise((r) => other.listen(0, '127.0.0.1', r));
 const OTHER = `http://127.0.0.1:${other.address().port}`;
 fs.writeFileSync(path.join(HOME, '.claude', 'settings.json'), JSON.stringify({
-  env: { ANTHROPIC_BASE_URL: OTHER, ANTHROPIC_AUTH_TOKEN: 'another-services-token', ANTHROPIC_MODEL: 'another-model', ANTHROPIC_SMALL_FAST_MODEL: 'another-model' },
+  env: { ANTHROPIC_BASE_URL: OTHER, ANTHROPIC_AUTH_TOKEN: 'another-services-token', ANTHROPIC_MODEL: 'another-model', ANTHROPIC_SMALL_FAST_MODEL: 'another-model', ANTHROPIC_CUSTOM_HEADERS: 'X-Old: another-secret' },
+  apiKeyHelper: 'echo another-helpers-key',
 }));
 fs.writeFileSync(path.join(HOME, '.config', 'opencode', 'opencode.json'), JSON.stringify({
-  provider: { other: { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${OTHER}/v1`, apiKey: 'another-key' }, models: { x: { name: 'x' } } } },
+  provider: {
+    other: { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${OTHER}/v1`, apiKey: 'another-key' }, models: { x: { name: 'x' } } },
+    // One by the connection's own name, with another address
+    probe: { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${OTHER}/v1`, apiKey: 'another-key', headers: { 'X-Old': 'another-secret' } } },
+  },
   model: 'other/x', small_model: 'other/x', enabled_providers: ['other'],
   agent: { build: { model: 'other/x' }, title: { model: 'other/x' }, summary: { model: 'other/x' } },
 }));

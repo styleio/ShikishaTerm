@@ -11679,7 +11679,7 @@ const PROVIDER_PRESETS = [
   {label:"OpenAI", name:"openai", speaks:"chat", url:"https://api.openai.com/v1",
    keys:"https://platform.openai.com/api-keys"},
   {label:"Anthropic (Claude)", name:"anthropic", speaks:"chat", url:"https://api.anthropic.com/v1/",
-   keys:"https://platform.claude.com/settings/keys"},
+   api:"messages", keys:"https://platform.claude.com/settings/keys"},
   {label:"Google Gemini", name:"gemini", speaks:"chat", url:"https://generativelanguage.googleapis.com/v1beta/openai/",
    keys:"https://aistudio.google.com/apikey"},
   {label:"DeepSeek", name:"deepseek", speaks:"chat", url:"https://api.deepseek.com",

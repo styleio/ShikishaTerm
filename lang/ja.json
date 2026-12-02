@@ -3460,6 +3460,7 @@
   "err.aiconn.claude_api": "Claude Code が話せるのは Anthropic 互換の API（Messages）だけですが、接続先「{name}」はほかの API に設定されています。サービスが Anthropic 互換の API にも答えるなら、設定 › AIエージェント › AIプロバイダ で、この接続先の API を Anthropic 互換にしてください。答えるかどうかは、同じ画面の「接続を確かめる」で分かります",
   "err.aiconn.settings_flag": "このタブのコマンドは、すでに --settings で Claude Code に設定を渡しています。接続先を使うタブは、アプリが用意した設定で起動します。コマンドから --settings を外すか、接続先を空にしてください",
   "err.aiconn.write": "Claude Code が接続先を使うための設定を書けませんでした: {why}",
+  "err.aiconn.two_keys": "接続先「{name}」は、Authorization: Bearer と x-api-key で別々のキーを送ります。Claude Code と OpenCode が 1 つの接続先に送れるキーは 1 つなので、このタブではこの接続先を使えません。キーが 1 つで済む接続先を使ってください",
   "err.model.bad_line": "「model {line}」は「model プロバイダ名/モデル名」の形で書いてください",
   "err.remote.no_port": "ポート取得に失敗",
   "err.remote.fixed_short": "リモートを起動しません: 固定トークンが短すぎます（{n}文字以上）。設定「スマホ」で直してください",

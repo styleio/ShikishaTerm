@@ -22,7 +22,10 @@
 //!
 //! The key is handed to the CLI through its environment at its start and is
 //! never written into a file or onto a command line, where other programs
-//! of the PC can read it
+//! of the PC can read it. Headers written by hand on the connection, other
+//! than its key, go in Claude Code's settings file in the app's own folder,
+//! as they are in the app's settings: only there do they outrank the
+//! person's own
 
 use crate::bridge::ModelConn;
 use serde_json::{json, Value};
@@ -110,6 +113,20 @@ const KEY_HELPER: &str =
 #[cfg(not(windows))]
 const KEY_HELPER: &str = "printf %s \"$SHIKISHA_CONNECTION_KEY\"";
 
+/// What a CLI with no key to send is given for one: a word, sent where a key
+/// would be, so that a key command of the person's own -- one that fetches
+/// another service's key -- is not run for this connection
+const NO_KEY_HELPER: &str = "echo none";
+
+/// The provider OpenCode is given the connection as: a name of the app's
+/// own, so that what the person's OpenCode settings say of a provider by
+/// the same name (another address, a header with another secret), and what
+/// OpenCode itself does for a provider it knows by that name, is not mixed
+/// into it
+fn opencode_provider(conn: &ModelConn) -> String {
+    format!("shikisha-{}", conn.provider)
+}
+
 /// The agents OpenCode comes with, each given the connection's model so
 /// that a model of another provider the person gave one is not used for
 /// this tab. An agent of the person's own that names another provider
@@ -135,7 +152,7 @@ pub fn pointed(argv: &[String], connection: &str, existing: &dyn Fn(&str) -> Opt
         return Err(crate::i18n::tp("err.aiconn.no_model", &[("name", named)]));
     }
     let context = crate::config::looked(|c| c.providers.get(&conn.provider).and_then(|p| p.context_tokens)).flatten();
-    let (key, _, rest) = key_and_rest(&conn);
+    let (key, _, rest) = key_and_rest(&conn)?;
     let mut set: Vec<(String, String)> = key.iter().map(|k| (KEY_VAR.to_string(), k.clone())).collect();
     match crate::accounts::program_of(argv).as_str() {
         "claude" => {
@@ -143,15 +160,10 @@ pub fn pointed(argv: &[String], connection: &str, existing: &dyn Fn(&str) -> Opt
             let file = crate::config::state_dir().join("connections").join(format!("{}.json", file_safe(tab)));
             let settings = claude_settings(&conn, key.is_some(), &rest, context);
             write_settings(&file, &settings).map_err(|e| crate::i18n::tp("err.aiconn.write", &[("why", &e.to_string())]))?;
-            // Headers written by hand for a gateway may carry a secret of
-            // their own: in the environment, not in the file
-            if !rest.is_empty() {
-                set.push(("ANTHROPIC_CUSTOM_HEADERS".into(), custom_headers(&rest)));
-            }
             Ok(Pointed { strip: CLAUDE_STRIP, set, args: vec!["--settings".into(), file.display().to_string()] })
         }
         "opencode" => {
-            set.push(("OPENCODE_CONFIG_CONTENT".into(), opencode_config(&conn, context, existing("OPENCODE_CONFIG_CONTENT")).to_string()));
+            set.push(("OPENCODE_CONFIG_CONTENT".into(), opencode_config(&conn, context, existing("OPENCODE_CONFIG_CONTENT"))?.to_string()));
             Ok(Pointed { strip: &[KEY_VAR], set, args: Vec::new() })
         }
         other => Err(crate::i18n::tp("err.aiconn.cli", &[("cli", other)])),
@@ -180,24 +192,30 @@ enum KeyIn {
 
 /// The key a connection sends, how it sends it, and the headers it sends
 /// besides: a bearer token or an `x-api-key` is the key; anything else was
-/// written by hand for a gateway and goes with it as it is
-fn key_and_rest(conn: &ModelConn) -> (Option<String>, KeyIn, Vec<(String, String)>) {
-    let mut key = None;
-    let mut how = KeyIn::Bearer;
+/// written by hand for a gateway and goes with it as it is. A connection
+/// that sends one key as a bearer token and another as `x-api-key` (a
+/// gateway's, and the service's behind it) is refused: the CLIs send one
+/// key, and would send it in both
+fn key_and_rest(conn: &ModelConn) -> Result<(Option<String>, KeyIn, Vec<(String, String)>), String> {
+    let mut bearer = None;
+    let mut x_api_key = None;
     let mut rest = Vec::new();
     for (k, v) in &conn.headers {
         if k.eq_ignore_ascii_case("authorization") && let Some(token) = v.strip_prefix("Bearer ") {
-            key = Some(token.trim().to_string());
-            how = KeyIn::Bearer;
+            bearer = Some(token.trim().to_string());
         } else if k.eq_ignore_ascii_case("x-api-key") {
-            key = Some(v.trim().to_string());
-            how = KeyIn::XApiKey;
+            x_api_key = Some(v.trim().to_string());
         } else {
             rest.push((k.clone(), v.clone()));
         }
     }
     rest.sort();
-    (key, how, rest)
+    match (bearer, x_api_key) {
+        (Some(b), Some(x)) if b != x => Err(crate::i18n::tp("err.aiconn.two_keys", &[("name", &conn.provider)])),
+        (Some(b), _) => Ok((Some(b), KeyIn::Bearer, rest)),
+        (None, Some(x)) => Ok((Some(x), KeyIn::XApiKey, rest)),
+        (None, None) => Ok((None, KeyIn::Bearer, rest)),
+    }
 }
 
 fn custom_headers(rest: &[(String, String)]) -> String {
@@ -230,21 +248,15 @@ fn claude_settings(conn: &ModelConn, keyed: bool, rest: &[(String, String)], con
     for var in CLAUDE_MODEL_VARS {
         env.insert(var.into(), json!(conn.model));
     }
-    // Headers of the person's own for another gateway are not sent to this
-    // one; the connection's own are in the environment instead
-    if rest.is_empty() {
-        env.insert("ANTHROPIC_CUSTOM_HEADERS".into(), json!(""));
-    }
+    // The connection's own headers, and none of the person's own for
+    // another gateway
+    env.insert("ANTHROPIC_CUSTOM_HEADERS".into(), json!(custom_headers(rest)));
     // How long a conversation the model holds, when the connection says:
     // otherwise Claude Code guesses for a name it does not know, and says so
     if let Some(n) = context {
         env.insert("CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(), json!(n.to_string()));
     }
-    let mut s = json!({ "env": env });
-    if keyed {
-        s["apiKeyHelper"] = json!(KEY_HELPER);
-    }
-    s
+    json!({ "env": env, "apiKeyHelper": if keyed { KEY_HELPER } else { NO_KEY_HELPER } })
 }
 
 fn write_settings(file: &std::path::Path, settings: &Value) -> std::io::Result<()> {
@@ -264,8 +276,8 @@ fn file_safe(tab: &str) -> String {
 /// name with its model, the key by reference, that model for every job
 /// OpenCode has a model for, and no other provider enabled. What the person
 /// already hands OpenCode this way is kept, with the connection laid over it
-fn opencode_config(conn: &ModelConn, context: Option<u64>, existing: Option<String>) -> Value {
-    let (key, how, rest) = key_and_rest(conn);
+fn opencode_config(conn: &ModelConn, context: Option<u64>, existing: Option<String>) -> Result<Value, String> {
+    let (key, how, rest) = key_and_rest(conn)?;
     // The package OpenCode talks to the service through, and the key the
     // package sends by itself: Anthropic's for the Messages API (as
     // `x-api-key`), OpenAI's for Responses and the OpenAI-compatible one for
@@ -312,11 +324,12 @@ fn opencode_config(conn: &ModelConn, context: Option<u64>, existing: Option<Stri
     if !doc.get("provider").is_some_and(Value::is_object) {
         doc["provider"] = json!({});
     }
-    doc["provider"][conn.provider.as_str()] = provider;
-    let chosen = format!("{}/{}", conn.provider, conn.model);
+    let id = opencode_provider(conn);
+    doc["provider"][id.as_str()] = provider;
+    let chosen = format!("{id}/{}", conn.model);
     doc["model"] = json!(chosen);
     doc["small_model"] = json!(chosen);
-    doc["enabled_providers"] = json!([conn.provider]);
+    doc["enabled_providers"] = json!([id]);
     doc["disabled_providers"] = json!([]);
     if !doc.get("agent").is_some_and(Value::is_object) {
         doc["agent"] = json!({});
@@ -327,7 +340,7 @@ fn opencode_config(conn: &ModelConn, context: Option<u64>, existing: Option<Stri
         }
         doc["agent"][name]["model"] = json!(chosen);
     }
-    doc
+    Ok(doc)
 }
 
 #[cfg(test)]
@@ -354,7 +367,7 @@ mod tests {
     #[test]
     fn claude_code_settings_pin_the_service_and_hold_no_key() {
         let c = conn("messages", &[("x-api-key", "id:secret")]);
-        let (key, _, rest) = key_and_rest(&c);
+        let (key, _, rest) = key_and_rest(&c).unwrap();
         assert_eq!(key.as_deref(), Some("id:secret"));
         let s = claude_settings(&c, true, &rest, Some(1_048_576));
         assert_eq!(s["env"]["ANTHROPIC_BASE_URL"], "https://api.example");
@@ -367,16 +380,15 @@ mod tests {
         assert_eq!(s["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1048576");
         assert!(s["apiKeyHelper"].as_str().unwrap().contains(KEY_VAR));
         assert!(!s.to_string().contains("secret"), "the key is not in the settings");
-        // Headers of the connection's own are left to the environment, and
-        // a length not known is not made up
+        // The connection's own headers, and a length not known not made up
         let c = conn("messages", &[("Authorization", "Bearer k"), ("X-Team", "red")]);
-        let (_, _, rest) = key_and_rest(&c);
+        let (_, _, rest) = key_and_rest(&c).unwrap();
         let s = claude_settings(&c, true, &rest, None);
-        assert!(s["env"].get("ANTHROPIC_CUSTOM_HEADERS").is_none());
-        assert_eq!(custom_headers(&rest), "X-Team: red");
+        assert_eq!(s["env"]["ANTHROPIC_CUSTOM_HEADERS"], "X-Team: red");
+        assert!(!s.to_string().contains("Bearer"), "the key is not among them");
         assert!(s["env"].get("CLAUDE_CODE_MAX_CONTEXT_TOKENS").is_none());
-        // No key, no command for one
-        assert!(claude_settings(&c, false, &rest, None).get("apiKeyHelper").is_none());
+        // No key: a word in its place, so no key command of the person's runs
+        assert_eq!(claude_settings(&c, false, &rest, None)["apiKeyHelper"], NO_KEY_HELPER);
         for var in ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_USE_BEDROCK", KEY_VAR] {
             assert!(CLAUDE_STRIP.contains(&var), "{var}");
         }
@@ -407,14 +419,14 @@ mod tests {
     /// was already given is kept under that
     #[test]
     fn opencode_is_pinned_to_the_connection() {
-        let doc = opencode_config(&conn("chat_completions", &[("Authorization", "Bearer id:secret")]), Some(1_048_576), None);
-        assert_eq!(doc["model"], "svc/preview/Some-Model");
-        assert_eq!(doc["small_model"], "svc/preview/Some-Model");
-        assert_eq!(doc["enabled_providers"], json!(["svc"]));
+        let doc = opencode_config(&conn("chat_completions", &[("Authorization", "Bearer id:secret")]), Some(1_048_576), None).unwrap();
+        assert_eq!(doc["model"], "shikisha-svc/preview/Some-Model");
+        assert_eq!(doc["small_model"], "shikisha-svc/preview/Some-Model");
+        assert_eq!(doc["enabled_providers"], json!(["shikisha-svc"]));
         for a in OPENCODE_AGENTS {
-            assert_eq!(doc["agent"][a]["model"], "svc/preview/Some-Model", "{a}");
+            assert_eq!(doc["agent"][a]["model"], "shikisha-svc/preview/Some-Model", "{a}");
         }
-        let p = &doc["provider"]["svc"];
+        let p = &doc["provider"]["shikisha-svc"];
         assert_eq!(p["npm"], "@ai-sdk/openai-compatible");
         assert_eq!(p["options"]["baseURL"], "https://api.example/v1");
         assert_eq!(p["options"]["apiKey"], "{env:SHIKISHA_CONNECTION_KEY}");
@@ -426,28 +438,34 @@ mod tests {
         let doc = opencode_config(
             &conn("messages", &[("x-api-key", "k")]),
             None,
-            Some(r#"{"theme":"dark","provider":{"other":{"npm":"x"}},"agent":{"build":{"model":"other/x","prompt":"be brief"}},"enabled_providers":["other"]}"#.into()),
-        );
-        let p = &doc["provider"]["svc"];
+            Some(r#"{"theme":"dark","provider":{"other":{"npm":"x"},"svc":{"options":{"headers":{"X-Old":"old-secret"}}}},"agent":{"build":{"model":"other/x","prompt":"be brief"}},"enabled_providers":["other"]}"#.into()),
+        )
+        .unwrap();
+        let p = &doc["provider"]["shikisha-svc"];
+        assert!(!p.to_string().contains("old-secret"), "a provider of the person's by the same name is not mixed in");
         assert_eq!(p["npm"], "@ai-sdk/anthropic");
         assert_eq!(p["options"]["baseURL"], "https://api.example/v1");
         assert!(p["options"].get("headers").is_none(), "Anthropic's package sends x-api-key itself");
         assert_eq!((doc["theme"].as_str(), doc["provider"]["other"]["npm"].as_str()), (Some("dark"), Some("x")));
-        assert_eq!((doc["agent"]["build"]["model"].as_str(), doc["agent"]["build"]["prompt"].as_str()), (Some("svc/preview/Some-Model"), Some("be brief")));
-        assert_eq!(doc["enabled_providers"], json!(["svc"]));
+        assert_eq!((doc["agent"]["build"]["model"].as_str(), doc["agent"]["build"]["prompt"].as_str()), (Some("shikisha-svc/preview/Some-Model"), Some("be brief")));
+        assert_eq!(doc["enabled_providers"], json!(["shikisha-svc"]));
         assert!(p["models"]["preview/Some-Model"].get("limit").is_none());
         // Responses through OpenAI's own package
-        assert_eq!(opencode_config(&conn("responses", &[]), None, None)["provider"]["svc"]["npm"], "@ai-sdk/openai");
+        assert_eq!(opencode_config(&conn("responses", &[]), None, None).unwrap()["provider"]["shikisha-svc"]["npm"], "@ai-sdk/openai");
     }
 
     /// A key the connection sends in the header the package does not send
     /// goes in that header as well
     #[test]
     fn the_key_also_goes_in_the_header_the_connection_uses() {
-        let doc = opencode_config(&conn("messages", &[("Authorization", "Bearer k")]), None, None);
-        assert_eq!(doc["provider"]["svc"]["options"]["headers"]["Authorization"], "Bearer {env:SHIKISHA_CONNECTION_KEY}");
-        let doc = opencode_config(&conn("chat_completions", &[("x-api-key", "k")]), None, None);
-        assert_eq!(doc["provider"]["svc"]["options"]["headers"]["x-api-key"], "{env:SHIKISHA_CONNECTION_KEY}");
+        let doc = opencode_config(&conn("messages", &[("Authorization", "Bearer k")]), None, None).unwrap();
+        assert_eq!(doc["provider"]["shikisha-svc"]["options"]["headers"]["Authorization"], "Bearer {env:SHIKISHA_CONNECTION_KEY}");
+        let doc = opencode_config(&conn("chat_completions", &[("x-api-key", "k")]), None, None).unwrap();
+        assert_eq!(doc["provider"]["shikisha-svc"]["options"]["headers"]["x-api-key"], "{env:SHIKISHA_CONNECTION_KEY}");
+        // The same key in both is one key; two keys are refused
+        let both = |x: &str| key_and_rest(&conn("messages", &[("Authorization", "Bearer k"), ("x-api-key", x)]));
+        assert_eq!(both("k").unwrap().0.as_deref(), Some("k"));
+        assert!(both("another").is_err());
     }
 
     #[test]
