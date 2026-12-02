@@ -3997,7 +3997,7 @@ fn already_resumes(spec: &crate::profile::ResumeSpec, argv: &[String]) -> bool {
 /// Fingerprint of the launch conditions. If this changes, a new session must be created to take effect
 pub fn signature_of(argv: &[String], opts: &TabOptions) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         argv.join(" "),
         opts.encoding.map(|e| e.name()).unwrap_or("UTF-8"),
         opts.scrollback,
@@ -4012,7 +4012,10 @@ pub fn signature_of(argv: &[String], opts: &TabOptions) -> String {
         opts.held.as_ref().map(Held::tag).unwrap_or_default(),
         // Which account of its AI it runs as: another one chosen is the same
         // command in another folder of the CLI's, started again to be it
-        opts.ai_account.as_deref().unwrap_or_default()
+        opts.ai_account.as_deref().unwrap_or_default(),
+        // And which model connection it works through: another one chosen
+        // is the same CLI started again to talk to it
+        opts.connection.as_deref().unwrap_or_default()
     )
 }
 
@@ -5181,23 +5184,29 @@ impl Tab {
         }
         // ...and which model connection its CLI works through, for a tab that
         // names one (`crate::aiconn`): the service's address, its key and
-        // the model, in the variables that CLI reads. A variable already
-        // naming another service is taken out first. Only on this PC, as an
-        // account is: the key is this PC's, and is not sent to a server
+        // the model, told the CLI above the settings of the person's own. A
+        // variable already naming another service is taken out first. Only on
+        // this PC, as an account is: the key is this PC's, and is not sent to
+        // a server. A tab held for its folder runs nothing yet, and is given
+        // the connection when it does start
         if let Some(named) = opts.connection.as_deref() {
-            if !runs_here {
+            if !local {
                 anyhow::bail!("{}", crate::i18n::t("err.aiconn.far"));
             }
-            let program = crate::accounts::program_of(argv);
-            let existing = |k: &str| cmd.get_env(k).and_then(|v| v.to_str()).map(str::to_string);
-            let pointed = crate::aiconn::pointed(&program, named, &existing).map_err(anyhow::Error::msg)?;
-            for name in pointed.strip {
-                cmd.env_remove(name);
+            if runs_here {
+                let existing = |k: &str| cmd.get_env(k).and_then(|v| v.to_str()).map(str::to_string);
+                let pointed = crate::aiconn::pointed(argv, named, &existing, if uid.is_empty() { &title } else { &uid }).map_err(anyhow::Error::msg)?;
+                for name in pointed.strip {
+                    cmd.env_remove(name);
+                }
+                for (k, v) in pointed.set {
+                    cmd.env(k, v);
+                }
+                for a in pointed.args {
+                    cmd.arg(a);
+                }
+                crate::append_hook_log(&format!("tab \"{title}\" works through the connection {named}"));
             }
-            for (k, v) in pointed.set {
-                cmd.env(k, v);
-            }
-            crate::append_hook_log(&format!("tab \"{title}\" works through the connection {named}"));
         }
         // Where it runs. A folder that is not there is NOT quietly swapped for
         // another one: the folder is the job, and a command that lands
@@ -8835,6 +8844,16 @@ mod held_tests {
             ..held.clone()
         };
         assert_ne!(signature_of(&argv, &held), signature_of(&argv, &other));
+    }
+
+    /// Another model connection chosen for a tab is the CLI started again
+    #[test]
+    fn another_connection_is_a_different_tab() {
+        let argv = vec!["claude".to_string()];
+        let a = TabOptions { connection: Some("svc/model-a".into()), ..Default::default() };
+        let b = TabOptions { connection: Some("svc/model-b".into()), ..Default::default() };
+        assert_ne!(signature_of(&argv, &a), signature_of(&argv, &b));
+        assert_ne!(signature_of(&argv, &a), signature_of(&argv, &TabOptions::default()));
     }
 
 /// The folder turns up, and the tab goes back to running what it was asked

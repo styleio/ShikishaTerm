@@ -11,15 +11,22 @@
  *     node tools/debug/connection-cli.win.mjs [--keep]
  *
  * The connection is the person's own (an endpoint, a key and a model that
- * answers both the Messages API and Chat Completions); it is written only
- * into this run's own settings, which are deleted at the end. Isolated the
- * way claude-question.win.mjs is -- a home of its own, so nothing of this
- * PC's Claude Code or OpenCode is read or written. Spends a few real turns.
+ * answers the Messages API); it is written only into this run's own
+ * settings, which are deleted at the end. Isolated the way
+ * claude-question.win.mjs is -- a home of its own, so nothing of this PC's
+ * Claude Code or OpenCode is read or written. Spends a few real turns.
+ *
+ * The home is set up as somebody's who used another service before: Claude
+ * Code's settings.json names another address, model and key, and OpenCode's
+ * own settings name another provider for its model, its small model and its
+ * agents -- all of it a server of this run's that writes down whatever
+ * reaches it. Nothing may reach it: the tabs must talk to the connection.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
+import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { stateFolder } from './lib/copy.mjs';
 
@@ -47,7 +54,20 @@ process.on('exit', cleanup);
 
 const exe = path.join(ROOT, 'target', 'debug', 'SHIKISHA-TERM.exe');
 if (!fs.existsSync(exe)) die('no build at target\\debug');
-for (const d of [APP, path.join(HOME, '.claude'), WORK]) fs.mkdirSync(d, { recursive: true });
+for (const d of [APP, path.join(HOME, '.claude'), path.join(HOME, '.config', 'opencode'), WORK]) fs.mkdirSync(d, { recursive: true });
+// The other service: whatever reaches it is written down, and refused
+const strayed = [];
+const other = http.createServer((q, r) => { strayed.push(`${q.method} ${q.url}`); q.resume(); r.writeHead(401); r.end('{}'); });
+await new Promise((r) => other.listen(0, '127.0.0.1', r));
+const OTHER = `http://127.0.0.1:${other.address().port}`;
+fs.writeFileSync(path.join(HOME, '.claude', 'settings.json'), JSON.stringify({
+  env: { ANTHROPIC_BASE_URL: OTHER, ANTHROPIC_AUTH_TOKEN: 'another-services-token', ANTHROPIC_MODEL: 'another-model', ANTHROPIC_SMALL_FAST_MODEL: 'another-model' },
+}));
+fs.writeFileSync(path.join(HOME, '.config', 'opencode', 'opencode.json'), JSON.stringify({
+  provider: { other: { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${OTHER}/v1`, apiKey: 'another-key' }, models: { x: { name: 'x' } } } },
+  model: 'other/x', small_model: 'other/x', enabled_providers: ['other'],
+  agent: { build: { model: 'other/x' }, title: { model: 'other/x' }, summary: { model: 'other/x' } },
+}));
 spawnSync('git', ['init', '-q'], { cwd: WORK });
 // A flaw to find, named nowhere but in the code itself
 fs.writeFileSync(path.join(WORK, 'app.py'), 'import os\n\ndef list_dir(name):\n    os.system("ls " + name)\n');
@@ -70,7 +90,7 @@ fs.writeFileSync(CONFIG, JSON.stringify({
 }, null, 2));
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC|SHIKISHA|OPENCODE)/i.test(k)));
 // A key of the person's own in the app's environment: the connection has to win over it
-Object.assign(env, { USERPROFILE: HOME, HOME, DISABLE_AUTOUPDATER: '1', TERM: 'xterm-256color', ANTHROPIC_API_KEY: 'someone-elses-key' });
+Object.assign(env, { USERPROFILE: HOME, HOME, XDG_CONFIG_HOME: path.join(HOME, '.config'), DISABLE_AUTOUPDATER: '1', TERM: 'xterm-256color', ANTHROPIC_API_KEY: 'someone-elses-key' });
 const started = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher,
   '-At', INSTANCE, '-Work', WORK, '-Exe', exe, '-Config', CONFIG, '-Cdp', '0'], { env, encoding: 'utf8', windowsHide: true });
 if (started.status !== 0) die('launch failed: ' + started.stdout + started.stderr);
@@ -124,9 +144,14 @@ try {
   const blue = await until(async () => /blue/i.test(m = await screen('model-msg')), 'the model tab to answer', 3 * 60000).catch(() => false);
   if (!blue) console.log(`--- model-msg ---\n${tail(m)}`);
   check(!!blue, 'the model tab answers over the Messages API');
+  // And the settings the app wrote for Claude Code hold no key
+  const written = fs.readdirSync(path.join(dataDir(), 'connections')).map((f) => fs.readFileSync(path.join(dataDir(), 'connections', f), 'utf8')).join(' ');
+  check(written.includes('apiKeyHelper') && !written.includes(KEY), "Claude Code's settings from the app name the key's helper and hold no key");
 } catch (e) {
   console.error(e.stack || e.message);
   failures += 1;
 }
+check(strayed.length === 0, `nothing reaches the service the person's own settings name${strayed.length ? ': ' + strayed.join(', ') : ''}`);
+other.close();
 console.log(failures ? `FAIL (${failures})` : 'PASS all');
 process.exit(failures ? 1 : 0);

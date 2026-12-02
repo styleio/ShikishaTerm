@@ -4328,7 +4328,6 @@ fn handle(
             let tokens = crate::config::load()
                 .map(|c| c.resolve_tokens(pw.as_deref()))
                 .unwrap_or_default();
-            let look = |k: &str| tokens.get(k).cloned();
             let spec = crate::config::ProviderSpec {
                 base_url: s("base_url"),
                 api_key: Some(s("api_key")).filter(|k| !k.is_empty()),
@@ -4339,16 +4338,23 @@ fn handle(
                     .unwrap_or_default(),
                 ..Default::default()
             };
-            let resp = match (spec.base_url.is_empty(), s("model")) {
-                (true, _) => serde_json::json!({ "ok": false, "error": crate::i18n::t("webui.err.empty_base_url") }),
-                (_, m) if m.is_empty() => serde_json::json!({ "ok": false, "error": crate::i18n::t("err.probe.no_model") }),
-                (_, model) => {
-                    let mut found = crate::bridge::probe(&spec, &look, &model);
-                    found["ok"] = serde_json::json!(true);
-                    found
+            let model = s("model");
+            if spec.base_url.is_empty() || model.is_empty() {
+                let why = if spec.base_url.is_empty() { "webui.err.empty_base_url" } else { "err.probe.no_model" };
+                req.respond(json_resp(serde_json::json!({ "ok": false, "error": crate::i18n::t(why) })))?;
+                return Ok(());
+            }
+            // Answered from a thread of its own: a service that does not
+            // answer holds the probe for up to a minute, and this loop serves
+            // every other request of the settings page
+            std::thread::spawn(move || {
+                let look = |k: &str| tokens.get(k).cloned();
+                let mut found = crate::bridge::probe(&spec, &look, &model);
+                found["ok"] = serde_json::json!(true);
+                if let Err(e) = req.respond(json_resp(found)) {
+                    crate::append_hook_log(&format!("WebUI: {e}"));
                 }
-            };
-            req.respond(json_resp(resp))?;
+            });
         }
         // Export a single desk, scripts and all, as one file.
         // Addressed by index into the saved config — not the screen's in-progress edits
@@ -9968,9 +9974,12 @@ function connectionSelect(t) {
   s.append(el("option", {value:""}, T["settings.connection.none"]));
   const seen = new Set();
   const provs = appProviders();
+  // Claude Code speaks the Anthropic-compatible API only (crate::aiconn)
+  const claude = headOf(t.command) === "claude";
   for (const name of Object.keys(provs).sort()) {
     const p = provs[name] || {};
     if (p.speaks === "choice") continue;
+    if (claude && p.api !== "messages") continue;
     for (const m of (p.models || [])) {
       const v = name + "/" + m;
       if (seen.has(v)) continue;
@@ -11687,7 +11696,7 @@ const PROVIDER_PRESETS = [
   {label:"Cerebras", name:"cerebras", speaks:"chat", url:"https://api.cerebras.ai/v1",
    keys:"https://cloud.cerebras.ai"},
   {label:"さくらのAI Engine", name:"sakura", speaks:"chat", url:"https://api.ai.sakura.ad.jp/v1",
-   models:["preview/GLM-5.3-Flash"]},
+   api:"messages", models:["preview/GLM-5.3-Flash"]},
   {label:"OpenRouter", name:"openrouter", speaks:"chat", url:"https://openrouter.ai/api/v1",
    keys:"https://openrouter.ai/keys"},
   {label:"Together AI", name:"together", speaks:"chat", url:"https://api.together.ai/v1",
@@ -11769,6 +11778,11 @@ function providerDialog(name, redraw, saved) {
   const probeBtn = el("button", {class:"quiet", type:"button", onclick: async () => {
     probeBtn.disabled = true;
     probeOut.textContent = T["settings.providers.probe.running"];
+    // What was asked, to tell an answer about it from one about fields
+    // changed while it was on its way; and the two fields it may fill, as
+    // they were, so that what the person wrote meanwhile stays
+    const asked = () => JSON.stringify([urlIn.value.trim(), keyIn.value.trim(), modelIn.value.trim()]);
+    const was = {at: asked(), api: apiIn.value, ctx: ctxIn.value.trim()};
     let r;
     try {
       r = await settingsFetch("/api/provider/probe", {method:"POST",
@@ -11777,6 +11791,7 @@ function providerDialog(name, redraw, saved) {
     } catch (e) { r = {ok:false, error:String(e)}; }
     probeBtn.disabled = false;
     probeOut.textContent = "";
+    if (asked() !== was.at) { probeOut.textContent = T["settings.providers.probe.stale"]; return; }
     if (!r || !r.ok) { probeOut.textContent = (r && r.error) || T["settings.providers.probe.failed"]; return; }
     const works = [];
     for (const api of ["chat_completions", "messages", "responses"]) {
@@ -11786,9 +11801,9 @@ function providerDialog(name, redraw, saved) {
         (a.ok ? "✓ " : "✕ ") + T["settings.providers.api." + api] + " — " +
         (a.ok ? fill(T["settings.providers.probe.ok"], {ms: a.ms}) : (a.error || ""))));
     }
-    if (works.length && !works.includes(apiIn.value)) apiIn.value = works[0];
+    if (works.length && !works.includes(apiIn.value) && apiIn.value === was.api) apiIn.value = works[0];
     if (r.context) {
-      if (ctxIn.value.trim() === "") ctxIn.value = String(r.context);
+      if (ctxIn.value.trim() === "" && was.ctx === "") ctxIn.value = String(r.context);
       probeOut.append(el("div", {}, fill(T["settings.providers.probe.context"], {n: Number(r.context).toLocaleString()})));
     }
     if (!works.length) probeOut.append(el("div", {class:"warn"}, T["settings.providers.probe.none"]));
@@ -11840,6 +11855,7 @@ function providerDialog(name, redraw, saved) {
     }
     urlIn.value = preset.url;
     speaksIn.value = preset.speaks;
+    apiIn.value = preset.api || "chat_completions";
     modelIn.value = (preset.models || [])[0] || "";
     cand.chips.textContent = "";
     sayUrl();
@@ -17904,7 +17920,7 @@ function aiPanel(t, cmdInput, rebuild, real) {
       // start. On this PC only, as an account is
       if (CONNECTION_CLIS.includes(head) && !far) {
         detail.append(el("div", {class:"row"}, el("label", {}, T["settings.connection.tab"]), connectionSelect(t)),
-          el("div", {class:"row"}, el("label", {}, ""), el("span", {class:"hint"}, T["settings.connection.tab.hint"])));
+          el("div", {class:"row"}, el("label", {}, ""), el("span", {class:"hint"}, T["settings.connection.tab.hint"] + (head === "claude" ? " " + T["settings.connection.claude_none"] : ""))));
       }
       const flag = cliFlagOf(head);
       if (!flag) return;
@@ -17958,6 +17974,9 @@ function aiPanel(t, cmdInput, rebuild, real) {
     if (t.ai_account && !aiAccountsList().some(a => a.id === t.ai_account && a.cli === headOf(t.command))) delete t.ai_account;
     // A connection is for the CLIs that can be pointed at one
     if (t.connection && !CONNECTION_CLIS.includes(headOf(t.command))) delete t.connection;
+    // ...and Claude Code's, to one that speaks its API
+    if (t.connection && headOf(t.command) === "claude"
+        && (appProviders()[t.connection.split("/")[0]] || {}).api !== "messages") delete t.connection;
     drawDetail();
   });
 

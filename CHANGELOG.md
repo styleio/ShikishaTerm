@@ -13,8 +13,12 @@ once it reaches its first tagged release.
   either can now work through one of the AI providers registered in the
   settings: choose the connection and model on the tab, and the CLI starts
   with that service's address, key and model -- no sign-in, no variables to
-  type, and the key never written into a settings file. A model's own name
-  may hold a slash, such as `preview/GLM-5.3-Flash`.
+  type, and the key never written into a file or onto a command line. What
+  the CLI's own settings name -- another address in Claude Code's
+  settings.json, another provider for an OpenCode agent -- does not take the
+  tab elsewhere. Claude Code works through connections that speak the
+  Anthropic-compatible API; OpenCode through any. A model's own name may hold
+  a slash, such as `preview/GLM-5.3-Flash`.
 - **Anthropic-compatible and Responses connections.** An AI provider can now
   speak Anthropic's Messages API or OpenAI's Responses API as well as Chat
   Completions, for model tabs, `ai_text` and the rest. **Try the connection**
