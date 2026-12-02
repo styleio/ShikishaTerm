@@ -9,6 +9,19 @@ once it reaches its first tagged release.
 ## [Unreleased]
 
 ### Added
+- **Claude Code and OpenCode on a model of your choice.** An AI tab of
+  either can now work through one of the AI providers registered in the
+  settings: choose the connection and model on the tab, and the CLI starts
+  with that service's address, key and model -- no sign-in, no variables to
+  type, and the key never written into a settings file. A model's own name
+  may hold a slash, such as `preview/GLM-5.3-Flash`.
+- **Anthropic-compatible and Responses connections.** An AI provider can now
+  speak Anthropic's Messages API or OpenAI's Responses API as well as Chat
+  Completions, for model tabs, `ai_text` and the rest. **Try the connection**
+  asks the service over all three with the model given, says which answered
+  and how long a conversation the model holds when the service says so, and
+  fills that in to be saved. The AI providers list now offers the Sakura AI
+  Engine.
 - **Saved diagnostics that answer the question by themselves.** One press of
   **Save diagnostics** now also reads what can only be read at that moment:
   what every program on the machine is using of the processors and the
