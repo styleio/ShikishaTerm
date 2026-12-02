@@ -138,6 +138,33 @@ const HELD_IDLE: Duration = Duration::from_secs(20);
 /// finished a moment before it does
 const HOOK_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a reply the stop hook brought waits for the list of what still
+/// runs beside the conversation, from a CLI that hands one over. Both come
+/// from the end of the same turn, by two hooks the CLI runs at once, and
+/// reach the app a fraction of a second apart, either one first
+const LIST_GRACE: Duration = Duration::from_secs(3);
+
+/// How soon after a question was told another may be, while the tab has
+/// stayed waiting on a person. A dialog redrawn -- a clock or a spinner left
+/// in what it is about -- reads as another question, and was told 33 times
+/// in as many seconds (2026-12-02)
+const QUESTION_RETELL: Duration = Duration::from_secs(30);
+
+/// How long a tab told to be waiting on a person has to be at work again
+/// before a question it stops at is another one. A screen that reads as at
+/// work for a moment between two looks at the same dialog has not moved on
+const QUESTION_FORGOTTEN: Duration = Duration::from_secs(2);
+
+/// How long a tab that answered is watched for what it goes on to say by
+/// itself, woken by work it left running (a command, a helper) with nobody
+/// speaking to it: a test suite run in the background is over in minutes,
+/// a long one in an hour
+pub const AFTER_WATCH: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// How long a tab watched after its answer has to be at rest before what it
+/// said by itself is read: a woken turn ends, and the next may follow at once
+const AFTER_SETTLE: Duration = Duration::from_secs(5);
+
 /// How many times a tab is asked for its line. Once, and once more with the
 /// reason when what it said could not be taken; after that its first
 /// sentence is used
@@ -1082,6 +1109,17 @@ impl Ask {
         Step::Answer(answer(self, "DONE", Some(reply), source, same_folder, note))
     }
 
+    /// Whether the reply the stop hook brought waits for the list of what
+    /// still runs beside the conversation ([`LIST_GRACE`]): the tab's CLI
+    /// hands one over, nothing is known to run, and no list has come from
+    /// the end of this turn -- one handed over a moment before the reply is
+    /// this turn's too
+    fn list_awaited(&self, t: &Tab) -> bool {
+        let Some(at) = self.held_at else { return false };
+        let listed = t.running_listed_at().is_some_and(|l| l + LIST_GRACE >= at);
+        t.running_listed_at().is_some() && !listed && !t.works_on() && at.elapsed() < LIST_GRACE
+    }
+
     /// The tab has said something so far and is followed for the rest:
     /// nothing more is sent it till then, or what it says next would be
     /// read for two asks at once
@@ -1100,6 +1138,133 @@ impl Ask {
         self.held = None;
         true
     }
+}
+
+/// A tab that answered an ask, watched for what it goes on to say by itself.
+///
+/// An AI can end its turn with work it started still running -- a test suite
+/// put in the background -- say "waiting for the results", and be woken by
+/// that work when it is over to write its report, with nobody speaking to
+/// it. Where it said it was still at work, the ask follows it to that report
+/// (`Ask::so_far`); where it was not seen to be, its words were the answer,
+/// and the report went nowhere: three tabs asked to build something reported
+/// to nobody, and the AI that asked waited an hour (2026-12-02). So a tab
+/// that answered is watched a while ([`AFTER_WATCH`]), and what it says by
+/// itself is passed on as more of the same answer. Read off its record, so
+/// only a tab whose record is on this PC; anybody speaking to it -- the
+/// person, another ask -- ends the watch, its turn being theirs
+pub struct Afterword {
+    /// The inbox the caller reads, and its name, for the log
+    pub caller_box: String,
+    pub caller_id: String,
+    /// The tab that answered, by who it is and by its name
+    pub target: String,
+    pub target_uid: Option<String>,
+    /// The desk it was asked on (`Ask::desk`)
+    pub desk: Option<String>,
+    path: std::path::PathBuf,
+    /// Where its record stood as it answered: what it says after is read
+    from: u64,
+    /// The last thing it had said then. What it says woken by its own work
+    /// is read as more of that: the record keeps no turn of anybody's in
+    /// between (the CLI's note that the work is over is nobody speaking),
+    /// so the two are one thing said, and what is new is what it grew by
+    said: String,
+    until: Instant,
+    /// Seen at work since it was last read
+    worked: bool,
+    quiet_since: Option<Instant>,
+    /// The last it was told to have said by itself
+    told: Option<String>,
+}
+
+/// What a tab watched after its answer has come to ([`after_step`])
+#[derive(Debug, PartialEq, Eq)]
+pub enum AfterSays {
+    /// Nothing yet
+    Nothing,
+    /// The watch is over
+    Drop,
+    /// It said this by itself; `more` while work it started still runs
+    Said { reply: String, more: bool },
+}
+
+/// The watch for what `t` says by itself after answering `a`, the ask now
+/// over, for the inbox `caller_box`. `None` where there is nobody to tell or
+/// no record on this PC to read it from
+pub fn afterword(a: &Ask, t: &Tab, caller_box: &str, caller_id: &str) -> Option<Afterword> {
+    if a.caller.is_none() || a.run.is_some() {
+        return None;
+    }
+    let from = record_len(t)?;
+    let path = t.record()?;
+    let page = crate::reader::read_back(&path, u64::MAX, ON_TURNS).ok()?;
+    let said = last_said(&page).unwrap_or_default();
+    Some(Afterword {
+        caller_box: caller_box.to_string(),
+        caller_id: caller_id.to_string(),
+        target: a.target.clone(),
+        target_uid: a.target_uid.clone().or_else(|| Some(t.uid().to_string())),
+        desk: a.desk.clone(),
+        path,
+        from,
+        said,
+        until: Instant::now() + AFTER_WATCH,
+        worked: false,
+        quiet_since: None,
+        told: None,
+    })
+}
+
+/// One look at a tab watched after its answer (`None`: gone). It is read
+/// only once it has been at work and come to rest again: what it said since
+/// the answer, if nobody has spoken to it in that time
+pub fn after_step(w: &mut Afterword, t: Option<&Tab>) -> AfterSays {
+    let now = Instant::now();
+    let Some(t) = t else { return AfterSays::Drop };
+    if now >= w.until || matches!(t.state, TabState::Exited) {
+        return AfterSays::Drop;
+    }
+    if !turn_over(t.state) {
+        // At work, or waiting on a person: not over yet
+        w.worked |= t.state == TabState::Busy;
+        w.quiet_since = None;
+        return AfterSays::Nothing;
+    }
+    if !w.worked || now.duration_since(*w.quiet_since.get_or_insert(now)) < AFTER_SETTLE {
+        return AfterSays::Nothing;
+    }
+    w.worked = false;
+    w.quiet_since = None;
+    let Ok(page) = crate::reader::read_back(&w.path, u64::MAX, ON_TURNS) else { return AfterSays::Nothing };
+    // Somebody spoke to it: what it says now is their answer
+    let spoken = |x: &&crate::reader::Turn| x.who == Who::You && !crate::reader::from_a_hook(&x.text);
+    if page.turns.iter().filter(|x| x.at.is_some_and(|at| at >= w.from)).any(|x| spoken(&x)) {
+        return AfterSays::Drop;
+    }
+    let Some(now_said) = last_said(&page) else { return AfterSays::Nothing };
+    if now_said == w.said || w.told.as_deref() == Some(now_said.as_str()) {
+        return AfterSays::Nothing;
+    }
+    // What it grew by since its answer; all of it, where it is something else
+    let reply = now_said.strip_prefix(w.said.as_str()).map(str::trim).filter(|r| !r.is_empty()).unwrap_or(&now_said).to_string();
+    w.told = Some(now_said);
+    AfterSays::Said { reply, more: t.works_on() }
+}
+
+/// The last thing the AI said on a page of its record
+fn last_said(page: &crate::reader::Page) -> Option<String> {
+    page.turns.iter().rfind(|x| x.who == Who::Ai && !x.text.trim().is_empty()).map(|x| x.text.trim().to_string())
+}
+
+/// What the caller is told of a tab that went on by itself after answering
+pub fn afterword_text(target: &str, reply: &str, more: bool) -> String {
+    let more = if more {
+        "\n\n(It still has work running behind its prompt; what it says once that is over will come too.)"
+    } else {
+        ""
+    };
+    format!("<@{target}> went on by itself after answering you -- woken by work it had left running -- and said:\n\n{reply}{more}")
 }
 
 /// The answer for a turn that ended in an error: the bottom of the tab's
@@ -1274,6 +1439,15 @@ pub fn step(
     // the line is for the chat, and nobody waits on it. The ask stays for the
     // line (`line_step`)
     if let Some(held) = a.held.clone().filter(|_| !a.answered) {
+        // The end of the turn comes by two hooks at once: this reply, and
+        // the CLI's list of what still runs beside its conversation. Taken
+        // before the list, a reply said while a command it left running went
+        // on was the answer, and what the tab said once that command was
+        // over reached nobody (2026-12-02). A CLI that hands over such a list
+        // is given a moment for it
+        if target.is_some_and(|t| a.list_awaited(t)) {
+            return Step::Nothing;
+        }
         a.answered = true;
         return a.replied(target, &held, "record", same_folder, None);
     }
@@ -1340,10 +1514,14 @@ pub fn step(
             if a.quiet_since.take().is_some() {
                 a.overtaken = true;
             }
-            // Answered, and at work again: a question it stops at next is told anew
-            a.question_told = None;
             a.background_since = None;
             let busy_since = *a.busy_since.get_or_insert(now);
+            // Answered, and at work again: a question it stops at next is told
+            // anew. At work for a moment between two looks at the same dialog
+            // is not that ([`QUESTION_FORGOTTEN`])
+            if busy_since.elapsed() >= QUESTION_FORGOTTEN {
+                a.question_told = None;
+            }
             // The screen says busy; the record may know better. A record here
             // is read every few seconds; one on another machine through
             // `FarRead`, on a thread, a look every few seconds
@@ -1407,7 +1585,10 @@ pub fn step(
             // question its hook reported before the screen drew it has no
             // words yet, and is the same one when they come
             let seen = Told { at: now, words: t.question_matched().map(screen_mark), hook: t.hook_question_at() };
-            let new = a.question_told.is_none_or(|was| was.another(&seen));
+            // Another one is told only once the last has stood a while: the
+            // same dialog redrawn with a clock or a spinner in it reads as
+            // another every tick ([`QUESTION_RETELL`])
+            let new = a.question_told.is_none_or(|was| was.another(&seen) && was.at.elapsed() >= QUESTION_RETELL);
             if !new {
                 if let Some(was) = a.question_told.as_mut() {
                     was.fill_in(&seen);
@@ -2430,7 +2611,14 @@ Your full answer is kept separately. Reply with only one short line.";
         assert_eq!(v["state"], "QUESTION");
         a.phase = Phase::Deliver;
         assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Nothing), "told again while it still waits");
+        // At work for a moment between two looks: the same dialog
         t.state = TabState::Busy;
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Nothing));
+        t.state = TabState::Question;
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Nothing), "a moment at work read as the question answered");
+        // At work a while: answered, and the next is another
+        t.state = TabState::Busy;
+        a.busy_since = Some(Instant::now() - QUESTION_FORGOTTEN);
         assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Nothing));
         t.state = TabState::Question;
         assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Answer(_)), "a second question, once answered the first, is told");
@@ -2440,6 +2628,127 @@ Your full answer is kept separately. Reply with only one short line.";
         a.quiet_since = Some(Instant::now() - SCREEN_SETTLE - Duration::from_secs(1));
         let Step::Answer(v) = step(&mut a, Some(&t), false, None, true) else { panic!("the answer after the question did not come") };
         assert_eq!(v["state"], "DONE");
+    }
+
+    /// Another question while the tab still waits is told once the last has
+    /// stood a while, not as often as the screen redraws it
+    #[test]
+    fn another_question_is_not_told_as_often_as_the_screen_redraws() {
+        let mut t = Tab::spawn("otter".into(), &[crate::test_shell()], None, 10, 40, Default::default()).unwrap();
+        let mut a = sent_ask();
+        a.hook_expected = false;
+        a.phase = Phase::Deliver;
+        t.state = TabState::Question;
+        t.hook_says(TabState::Question, 1);
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Answer(_)), "the first is told");
+        for ms in 2..40 {
+            t.hook_says(TabState::Question, ms);
+            assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Nothing), "told again at {ms}");
+        }
+        if let Some(told) = a.question_told.as_mut() {
+            told.at = Instant::now() - QUESTION_RETELL;
+        }
+        t.hook_says(TabState::Question, 41);
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Answer(_)), "another, once the last has stood a while");
+    }
+
+    /// The end of a turn comes by two hooks: the reply, and the list of what
+    /// still runs beside the conversation. A reply that comes first waits a
+    /// moment for the list, and a command left running then makes it what
+    /// the tab has said so far, not the answer (2026-12-02)
+    #[test]
+    fn a_reply_waits_a_moment_for_the_list_of_what_still_runs() {
+        let mut t = Tab::spawn("otter".into(), &[crate::test_shell()], None, 10, 40, Default::default()).unwrap();
+        t.state = TabState::Busy;
+        // A CLI that says what runs beside it, nothing running as of its last turn
+        t.running_says(&crate::agenthook::Running::default());
+        let mut a = sent_ask();
+        assert!(matches!(a.hear_stop("Running the tests in the background; waiting for the results.", 80), Hear::Hold(_)));
+        // The reply came a while after that list: this turn's has not come yet
+        a.held_at = Some(Instant::now() + LIST_GRACE * 2);
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Nothing), "taken before the list came");
+        t.running_says(&crate::agenthook::Running { helpers: vec![], other: true });
+        let Step::Answer(v) = step(&mut a, Some(&t), false, None, true) else { panic!("held back past the list") };
+        assert_eq!(v["state"], "WORKING", "{v}");
+        // A CLI that never hands over a list is not waited on
+        let mut t = Tab::spawn("finch".into(), &[crate::test_shell()], None, 10, 40, Default::default()).unwrap();
+        t.state = TabState::Busy;
+        let mut a = sent_ask();
+        assert!(matches!(a.hear_stop("The memo says ABC.", 80), Hear::Hold(_)));
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Answer(_)));
+        // A list that came a moment before the reply is this turn's: nothing
+        // runs, and the reply is the answer at once
+        let mut t = Tab::spawn("heron".into(), &[crate::test_shell()], None, 10, 40, Default::default()).unwrap();
+        t.state = TabState::Busy;
+        t.running_says(&crate::agenthook::Running::default());
+        let mut a = sent_ask();
+        assert!(matches!(a.hear_stop("The memo says ABC.", 80), Hear::Hold(_)));
+        let Step::Answer(v) = step(&mut a, Some(&t), false, None, true) else { panic!("waited for a list it had") };
+        assert_eq!(v["state"], "DONE");
+    }
+
+    /// A tab that answered and went on by itself -- woken by a command it
+    /// left running -- has what it said then passed on; anybody speaking to
+    /// it ends the watch (2026-12-02: three reports reached nobody)
+    #[test]
+    fn what_a_tab_says_by_itself_after_its_answer_is_passed_on() {
+        let q = "Implement the parser change and run the full test suite.";
+        let ended = |text: &str| json!({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}});
+        let turn_end = json!({"type": "system", "subtype": "turn_duration", "durationMs": 4000});
+        let mut lines = vec![said("user", q), ended("Running the suite in the background; waiting for the results."), turn_end.clone()];
+        let rec = record(&lines);
+        let mut t = Tab::spawn("otter".into(), &[crate::test_shell()], None, 10, 40, Default::default()).unwrap();
+        let mut w = Afterword {
+            caller_box: "box".into(),
+            caller_id: "lead".into(),
+            target: "otter".into(),
+            target_uid: Some(t.uid().to_string()),
+            desk: None,
+            path: rec.path().to_path_buf(),
+            from: std::fs::metadata(rec.path()).unwrap().len(),
+            said: "Running the suite in the background; waiting for the results.".into(),
+            until: Instant::now() + AFTER_WATCH,
+            worked: false,
+            quiet_since: None,
+            told: None,
+        };
+        let settle = |w: &mut Afterword| w.quiet_since = Some(Instant::now() - AFTER_SETTLE);
+        t.state = TabState::Done;
+        assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Nothing, "at rest since its answer: nothing to read");
+        // Woken by the suite, it writes its report
+        t.state = TabState::Busy;
+        assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Nothing);
+        lines.push(json!({"type": "user", "message": {"role": "user", "content": "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"}}));
+        lines.push(ended("All 2,365 tests pass; the change is committed as abc123."));
+        lines.push(turn_end.clone());
+        std::fs::write(rec.path(), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        t.state = TabState::Done;
+        assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Nothing, "settling");
+        settle(&mut w);
+        assert_eq!(
+            after_step(&mut w, Some(&t)),
+            AfterSays::Said { reply: "All 2,365 tests pass; the change is committed as abc123.".into(), more: false }
+        );
+        // Nothing new said: not told twice
+        t.state = TabState::Busy;
+        after_step(&mut w, Some(&t));
+        t.state = TabState::Done;
+        settle(&mut w);
+        assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Nothing);
+        // The person speaks to it: what it says now is theirs
+        lines.push(said("user", "Thanks. Now tidy the README."));
+        lines.push(ended("The README is tidied."));
+        lines.push(turn_end);
+        std::fs::write(rec.path(), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        t.state = TabState::Busy;
+        after_step(&mut w, Some(&t));
+        t.state = TabState::Done;
+        settle(&mut w);
+        assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Drop);
+        // Closed, or the watch run out: over
+        assert_eq!(after_step(&mut w, None), AfterSays::Drop);
+        w.until = Instant::now();
+        assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Drop);
     }
 
     /// A question is told again only when it is another: other words on its

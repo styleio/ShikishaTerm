@@ -6707,6 +6707,13 @@ impl Tab {
         self.state == TabState::Background || self.aside.any(Instant::now())
     }
 
+    /// When the AI's CLI last said what still runs beside its conversation,
+    /// all of it -- as its turn ends, by the hook that ends it. `None` for a
+    /// CLI that never says (`Aside::speaks`)
+    pub fn running_listed_at(&self) -> Option<Instant> {
+        self.aside.listed_at()
+    }
+
     /// Whether helpers of the AI's are out, by its own word: work that says
     /// when it is back, unlike a command left running
     pub fn helpers_out(&self) -> bool {
