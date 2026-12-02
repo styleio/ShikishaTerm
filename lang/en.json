@@ -3464,6 +3464,7 @@
   "err.aiconn.settings_flag": "This tab’s command already gives Claude Code settings with --settings, and a tab working through a connection is started with settings of its own. Take --settings out of the command, or leave the connection empty",
   "err.aiconn.write": "The settings for Claude Code to work through the connection could not be written: {why}",
   "err.aiconn.two_keys": "The connection “{name}” sends one key as Authorization: Bearer and another as x-api-key. Claude Code and OpenCode send a connection one key, so this tab cannot use it. Use a connection that needs one key",
+  "err.aiconn.secret_header": "The connection “{name}” sends the header {header} from the secret store. Claude Code reads such headers only from a settings file, and the app does not write what the secret store keeps into one. Use this connection from an OpenCode tab, or write the header without the secret store",
   "err.model.bad_line": "Write \"model {line}\" as \"model provider/model-name\".",
   "err.remote.fixed_short": "Remote not started: the fixed token is too short ({n}+ characters). Fix it under Settings > Phone",
   "err.remote.no_port": "Could not get the port",

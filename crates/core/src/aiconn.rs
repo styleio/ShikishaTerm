@@ -25,7 +25,8 @@
 //! of the PC can read it. Headers written by hand on the connection, other
 //! than its key, go in Claude Code's settings file in the app's own folder,
 //! as they are in the app's settings: only there do they outrank the
-//! person's own
+//! person's own. One kept in the secret store (`@name`) is not written out
+//! of it: Claude Code is refused such a connection
 
 use crate::bridge::ModelConn;
 use serde_json::{json, Value};
@@ -127,6 +128,22 @@ fn opencode_provider(conn: &ModelConn) -> String {
     format!("shikisha-{}", conn.provider)
 }
 
+/// Variables an SDK OpenCode talks through reads a key or an address from
+/// when the settings give it none: taken out, so that a key of the person's
+/// own for a cloud service is not sent to this connection
+const OPENCODE_STRIP: &[&str] = &[
+    KEY_VAR,
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+];
+
+/// What is given an SDK as the key of a connection that has none: a word,
+/// so that the SDK does not go looking for one of its own
+const NO_KEY: &str = "none";
+
 /// The agents OpenCode comes with, each given the connection's model so
 /// that a model of another provider the person gave one is not used for
 /// this tab. An agent of the person's own that names another provider
@@ -157,6 +174,12 @@ pub fn pointed(argv: &[String], connection: &str, existing: &dyn Fn(&str) -> Opt
     match crate::accounts::program_of(argv).as_str() {
         "claude" => {
             check_claude(argv, &conn)?;
+            let kept = crate::config::looked(|c| c.providers.get(&conn.provider).map(|p| p.headers.clone()))
+                .flatten()
+                .unwrap_or_default();
+            if let Some(name) = secret_header(&kept) {
+                return Err(crate::i18n::tp("err.aiconn.secret_header", &[("name", &conn.provider), ("header", &name)]));
+            }
             let file = crate::config::state_dir().join("connections").join(format!("{}.json", file_safe(tab)));
             let settings = claude_settings(&conn, key.is_some(), &rest, context);
             write_settings(&file, &settings).map_err(|e| crate::i18n::tp("err.aiconn.write", &[("why", &e.to_string())]))?;
@@ -164,7 +187,7 @@ pub fn pointed(argv: &[String], connection: &str, existing: &dyn Fn(&str) -> Opt
         }
         "opencode" => {
             set.push(("OPENCODE_CONFIG_CONTENT".into(), opencode_config(&conn, context, existing("OPENCODE_CONFIG_CONTENT"))?.to_string()));
-            Ok(Pointed { strip: &[KEY_VAR], set, args: Vec::new() })
+            Ok(Pointed { strip: OPENCODE_STRIP, set, args: Vec::new() })
         }
         other => Err(crate::i18n::tp("err.aiconn.cli", &[("cli", other)])),
     }
@@ -181,6 +204,19 @@ fn check_claude(argv: &[String], conn: &ModelConn) -> Result<(), String> {
         return Err(crate::i18n::t("err.aiconn.settings_flag"));
     }
     Ok(())
+}
+
+/// A header of the connection's, other than its key, that the secret store
+/// holds (`@name`): Claude Code reads headers from its settings file only,
+/// and what the store keeps is not written out to one
+fn secret_header(headers: &std::collections::HashMap<String, String>) -> Option<String> {
+    headers
+        .iter()
+        .find(|(k, v)| {
+            let key = (k.eq_ignore_ascii_case("authorization") && v.starts_with("Bearer ")) || k.eq_ignore_ascii_case("x-api-key");
+            !key && v.trim().starts_with('@')
+        })
+        .map(|(k, _)| k.clone())
 }
 
 /// How a connection's key is sent
@@ -288,7 +324,10 @@ fn opencode_config(conn: &ModelConn, context: Option<u64>, existing: Option<Stri
         _ => ("@ai-sdk/openai-compatible", conn.url.trim().trim_end_matches('/').to_string(), KeyIn::Bearer),
     };
     let reference = format!("{{env:{KEY_VAR}}}");
-    let mut options = json!({ "baseURL": base });
+    // With no key, a word in its place: left out, the SDK would read one
+    // from a variable of its own (and those are taken out of the tab's
+    // environment as well)
+    let mut options = json!({ "baseURL": base, "apiKey": NO_KEY });
     let mut headers: serde_json::Map<String, Value> = rest.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     if key.is_some() {
         options["apiKey"] = json!(reference);
@@ -466,6 +505,22 @@ mod tests {
         let both = |x: &str| key_and_rest(&conn("messages", &[("Authorization", "Bearer k"), ("x-api-key", x)]));
         assert_eq!(both("k").unwrap().0.as_deref(), Some("k"));
         assert!(both("another").is_err());
+    }
+
+    /// A header the secret store holds is not written out for Claude Code;
+    /// the key itself, held there too, is never written at all
+    #[test]
+    fn a_secret_header_is_found() {
+        let h = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(secret_header(&h(&[("X-Gateway-Token", "@gateway_token")])).as_deref(), Some("X-Gateway-Token"));
+        assert_eq!(secret_header(&h(&[("Authorization", "@basic")])).as_deref(), Some("Authorization"));
+        assert_eq!(secret_header(&h(&[("Authorization", "Bearer @k"), ("x-api-key", "@k"), ("X-Team", "red")])), None);
+        // With no key, OpenCode's SDK is given a word rather than left to find one
+        let doc = opencode_config(&conn("messages", &[]), None, None).unwrap();
+        assert_eq!(doc["provider"]["shikisha-svc"]["options"]["apiKey"], NO_KEY);
+        for var in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", KEY_VAR] {
+            assert!(OPENCODE_STRIP.contains(&var), "{var}");
+        }
     }
 
     #[test]
