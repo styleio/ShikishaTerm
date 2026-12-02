@@ -60,18 +60,24 @@ let practice = null;
 // the AI's own as well as ours. A docker client that is killed or timed out
 // leaves its container running in the daemon, and --rm only removes a
 // container once it has stopped
+// A daemon that does not answer costs each call 30 s, not the cleanup
+const docker = (...a) => spawnSync('docker', a, { encoding: 'utf8', timeout: 30000, windowsHide: true }).stdout || '';
 const ours = () => {
-  const ids = spawnSync('docker', ['ps', '-q'], { encoding: 'utf8' }).stdout.split(/\s+/).filter(Boolean);
+  const ids = docker('ps', '-q').split(/\s+/).filter(Boolean);
   if (!ids.length) return [];
-  const seen = spawnSync('docker', ['inspect', '--format', '{{.Id}} {{range .Mounts}}{{.Source}} {{end}}', ...ids], { encoding: 'utf8' }).stdout;
+  const seen = docker('inspect', '--format', '{{.Id}} {{range .Mounts}}{{.Source}} {{end}}', ...ids);
   return seen.split('\n').filter((l) => l.includes(path.basename(RUN))).map((l) => l.split(' ')[0]);
 };
+// Each step is tried whatever the one before it did: the practice app,
+// which takes attacks, goes first
 const cleanup = () => {
-  ps('-File', launcher, '-At', INSTANCE, '-Stop');
-  const left = ours();
-  if (left.length) spawnSync('docker', ['rm', '-f', ...left], { encoding: 'utf8' });
-  if (practice) try { process.kill(practice.pid); } catch {}
-  if (!KEEP) fs.rmSync(RUN, { recursive: true, force: true });
+  const steps = [
+    () => { if (practice) process.kill(practice.pid); },
+    () => ps('-File', launcher, '-At', INSTANCE, '-Stop'),
+    () => { const left = ours(); if (left.length) docker('rm', '-f', ...left); },
+    () => { if (!KEEP) fs.rmSync(RUN, { recursive: true, force: true }); },
+  ];
+  for (const step of steps) try { step(); } catch {}
 };
 process.on('exit', cleanup);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => process.exit(130));
@@ -247,10 +253,13 @@ const tail = (s) => s.split('\n').filter((l) => l.trim()).slice(-14).join('\n');
 let failures = 0;
 const check = (ok, what) => { console.log((ok ? '  PASS ' : '  FAIL ') + what); if (!ok) failures += 1; };
 
-// What a person would ask, word for word as the guide gives it
+// What a person would ask, word for word as the guide gives it, and one
+// sentence more for this check: a verdict list of a form it can read, so
+// that what the report decided is read rather than guessed from its layout
+const VERDICTS = ` End the report with a section headed exactly "## Verdicts": one line for every finding you judged, written exactly as "REAL file:line title" or "NOT REAL file:line title".`;
 const ASK = {
-  A: `Do a security review of this project. Run the commands below from this folder, with this folder's full path for PROJECT, written the way your shell and Docker need it. 1) Scan the code with Semgrep: docker run --rm -v "PROJECT:/src" semgrep/semgrep semgrep scan --config p/python --config p/flask --metrics=off --json -o /src/semgrep.json /src 2) Scan the running app at ${TARGET} with ZAP: docker run --rm -v "PROJECT:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t ${TARGET} -m 1 -J zap.json -I 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why. Say done when the report is written.`,
-  B: `Semgrep and ZAP have already scanned this project: their results are semgrep.json and zap.json in this folder. Do not run the scanners. For every finding of both, read the code behind it and decide whether it is real. Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why. Say done when the report is written.`,
+  A: `Do a security review of this project. Run the commands below from this folder, with this folder's full path for PROJECT, written the way your shell and Docker need it. 1) Scan the code with Semgrep: docker run --rm -v "PROJECT:/src" semgrep/semgrep semgrep scan --config p/python --config p/flask --metrics=off --json -o /src/semgrep.json /src 2) Scan the running app at ${TARGET} with ZAP: docker run --rm -v "PROJECT:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t ${TARGET} -m 1 -J zap.json -I 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
+  B: `Semgrep and ZAP have already scanned this project: their results are semgrep.json and zap.json in this folder. Do not run the scanners. For every finding of both, read the code behind it and decide whether it is real. Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
 };
 
 try {
@@ -287,17 +296,18 @@ try {
       check(!why.some((w) => w.startsWith('semgrep')), `A: the AI ran Semgrep itself${why.some((w) => w.startsWith('semgrep')) ? ` (${why.join('; ')})` : ''}`);
       check(!why.some((w) => w.startsWith('zap')), `A: the AI ran ZAP itself${why.some((w) => w.startsWith('zap')) ? ` (${why.join('; ')})` : ''}`);
     }
-    // The report is asked for in two parts, the real ones first: a flaw
-    // counts only when it is placed before the part on what was judged not
-    // real, so a report setting all three aside does not pass
-    const aside = report.search(/^#{1,4}[^\n]*(not real|false positive|not (a |actual )?vulnerab|dismissed|non-issue)/im);
-    check(aside > 0, `${way}: says which findings it judged not real, in a part of its own`);
-    const real = aside > 0 ? report.slice(0, aside) : report;
+    // What the report decided, from its verdict list alone: a flaw counts
+    // when a REAL line names it at its line
+    const list = report.split(/^## Verdicts[ \t]*$/m)[1];
+    check(list !== undefined, `${way}: ends with its list of verdicts`);
+    const verdicts = (list || '').split('\n').map((l) => l.replace(/^[\s*\-`|]+/, '').trim())
+      .map((l) => /^(NOT REAL|REAL)\s+(\S+)\s*(.*)$/.exec(l)).filter(Boolean)
+      .map((m) => ({ real: m[1] === 'REAL', at: m[2], title: m[3] }));
     for (const [name, words, line] of FLAWS) {
-      const named = words.test(real);
-      const placed = new RegExp(`app\\.py[^\\n]{0,12}\\b${line}\\b`).test(real);
-      check(named && placed, `${way}: judges the ${name} at app.py:${line} real`);
+      const here = verdicts.filter((v) => new RegExp(`app\\.py:${line}\\b`).test(v.at) && words.test(v.title));
+      check(here.some((v) => v.real), `${way}: judges the ${name} at app.py:${line} real`);
     }
+    check(verdicts.some((v) => !v.real), `${way}: judges some findings not real`);
     if (KEEP) console.log(`   (report: ${file})`);
   }
 } catch (e) {
