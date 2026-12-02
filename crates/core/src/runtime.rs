@@ -5928,6 +5928,16 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                         // The conversation that ended, when the hook says: one an AI
                         // ran inside the tab is no line of the tab's
                         let from = call.params.get(1).and_then(serde_json::Value::as_str);
+                        // What still runs beside it, from the same event as what it
+                        // said: taken first, so the reply is never read without it
+                        // (`agenthook::list_for_reply`)
+                        if let Some(running) = crate::agenthook::list_with_reply(call.params.get(2))
+                            && let Some(t) = call.caller.as_deref().and_then(|c| tabs.iter_mut().find(|t| t.called() == c))
+                            && t.is_its_conversation(from)
+                            && !from.is_some_and(crate::agenthook::is_side_thread)
+                        {
+                            t.running_says(&running);
+                        }
                         // On whichever desk it is: an ask is followed on a desk not in
                         // front too (`tend_asks`), and its answer ends there
                         let me = call

@@ -139,9 +139,11 @@ const HELD_IDLE: Duration = Duration::from_secs(20);
 const HOOK_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a reply the stop hook brought waits for the list of what still
-/// runs beside the conversation, from a CLI that hands one over. Both come
-/// from the end of the same turn, by two hooks the CLI runs at once, and
-/// reach the app a fraction of a second apart, either one first
+/// runs beside the conversation, from a CLI that hands one over. The hook
+/// that brings the reply brings that list with it
+/// (`agenthook::list_for_reply`), so this is for a hook that does not -- one
+/// on another machine set up by an older app -- where the list comes by the
+/// state hook the CLI runs at the same moment, either one first
 const LIST_GRACE: Duration = Duration::from_secs(3);
 
 /// How soon after a question was told another may be, while the tab has
@@ -2713,6 +2715,24 @@ Your full answer is kept separately. Reply with only one short line.";
         assert!(matches!(a.hear_stop("The memo says ABC.", 80), Hear::Hold(_)));
         let Step::Answer(v) = step(&mut a, Some(&t), false, None, true) else { panic!("waited for a list it had") };
         assert_eq!(v["state"], "DONE");
+    }
+
+    /// A conversation taken up again (`--resume`) has handed over no list yet
+    /// when its first reply comes: the list comes with that reply, and a
+    /// command left running makes it what the tab has said so far
+    #[test]
+    fn a_resumed_conversation_has_its_list_with_its_first_reply() {
+        let mut t = Tab::spawn("otter".into(), &[crate::test_shell()], None, 10, 40, Default::default()).unwrap();
+        t.state = TabState::Busy;
+        assert!(t.running_listed_at().is_none(), "no list before its first reply");
+        let mut a = sent_ask();
+        // As `confer_stop` takes it: the list first, then what was said
+        let stop = json!({"background_tasks": [{"id": "b1", "type": "local_bash", "status": "running"}]});
+        let running = crate::agenthook::list_with_reply(Some(&crate::agenthook::list_for_reply(&stop))).unwrap();
+        t.running_says(&running);
+        assert!(matches!(a.hear_stop("Running the suite in the background; waiting for the results.", 80), Hear::Hold(_)));
+        let Step::Answer(v) = step(&mut a, Some(&t), false, None, true) else { panic!("no answer") };
+        assert_eq!(v["state"], "WORKING", "{v}");
     }
 
     /// A tab that answered and went on by itself -- woken by a command it

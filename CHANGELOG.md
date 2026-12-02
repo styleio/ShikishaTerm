@@ -51,8 +51,11 @@ once it reaches its first tagged release.
   only "waiting for the results", and the reports of three such tabs
   reached nobody for an hour. Its reply came by one hook at the end of the
   turn and its list of work still running by another, at the same moment:
-  taken before the list, the reply was the answer. A reply now waits a
-  moment for that list. And a tab that answered is watched for up to two
+  taken before the list, the reply was the answer. The hook that brings
+  the reply now brings the list with it, from the same event, so the two
+  arrive together -- a conversation taken up again with `--resume`
+  included. A hook on another machine set up by an older version, which
+  passes no list, has its reply wait a moment for the list instead. And a tab that answered is watched for up to two
   hours: what it says by itself after, with nobody speaking to it, goes
   into the asking AI's inbox.
 - **A tab at work is no longer told to be waiting for a person every

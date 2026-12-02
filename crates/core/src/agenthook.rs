@@ -1394,6 +1394,22 @@ pub fn running_of(v: &serde_json::Value) -> Option<Running> {
     Some(out)
 }
 
+/// The list of what still runs, as the stop hook that hands over the turn's
+/// last message passes it on with that message (`confer_stop`'s third
+/// word): the CLI's event, the same one, carries both. Taken from there,
+/// the reply and the list arrive together, whatever began the conversation
+/// -- the state hook that also hands over the list runs at the same moment,
+/// and comes second as often as not. `Null` when the event has none
+pub fn list_for_reply(v: &serde_json::Value) -> serde_json::Value {
+    v.get("background_tasks").cloned().unwrap_or(serde_json::Value::Null)
+}
+
+/// [`list_for_reply`] read back: `None` when nothing was passed on (an
+/// older hook, a CLI that hands over no list)
+pub fn list_with_reply(passed: Option<&serde_json::Value>) -> Option<Running> {
+    running_of(&serde_json::json!({ "background_tasks": passed? }))
+}
+
 /// The conversations that are a side thread of another, begun inside it
 /// and not instead of it. A CLI says so as one begins: `source` is `fork`,
 /// and it keeps no record of the thread (`transcript_path` is there and
@@ -3233,6 +3249,24 @@ mod tests {
 
     /// A conversation begun afresh has nothing beside it; one taken up again
     /// or packed down keeps what it had
+    /// The stop hook that brings the reply passes the list of what still runs
+    /// on with it, and the list is read back as the state hook's is
+    #[test]
+    fn the_list_of_what_runs_goes_with_the_reply() {
+        let stop = serde_json::json!({
+            "hook_event_name": "Stop",
+            "last_assistant_message": "waiting for the results",
+            "background_tasks": [{"id": "b1", "type": "local_bash", "status": "running"}],
+        });
+        let passed = list_for_reply(&stop);
+        assert_eq!(list_with_reply(Some(&passed)), running_of(&stop));
+        assert!(list_with_reply(Some(&passed)).is_some_and(|r| r.other));
+        // No list in the event, or an older hook that passes nothing: nothing known
+        let bare = list_for_reply(&serde_json::json!({"hook_event_name": "Stop"}));
+        assert_eq!(list_with_reply(Some(&bare)), None);
+        assert_eq!(list_with_reply(None), None);
+    }
+
     #[test]
     fn a_fresh_conversation_has_nothing_beside_it() {
         let begun = |source: &str| report_of("session", &serde_json::json!({"session_id": "s", "source": source}));

@@ -217,9 +217,10 @@ fn far_hook(which: &str) -> i32 {
             let said = event.get("last_assistant_message").and_then(|m| m.as_str()).unwrap_or_default().to_string();
             // Which conversation ended (see `Tab::hears_from`)
             let from: Value = crate::agenthook::conversation_of(&event).map_or(Value::Null, Into::into);
+            let list = crate::agenthook::list_for_reply(&event);
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = tx.send(crate::api::ApiClient::from_env().and_then(|mut c| c.call("confer_stop", vec![said.into(), from])));
+                let _ = tx.send(crate::api::ApiClient::from_env().and_then(|mut c| c.call("confer_stop", vec![said.into(), from, list])));
             });
             match rx.recv_timeout(HOOK_WAIT) {
                 Ok(Ok(a)) if a["ok"] == json!(true) => a["result"]["hold"]
