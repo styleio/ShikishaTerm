@@ -538,9 +538,10 @@ in to: a company gateway, a cloud service that serves open models, or a server o
 The tab starts the CLI with that service's address, key and model, with no sign-in and no
 variables to type. What the CLI's own settings name -- another address in Claude Code's
 settings, another provider for an OpenCode agent -- does not take the tab elsewhere, and the
-key is never written into a file or onto a command line. Claude Code works through a
-connection whose API is **Anthropic-compatible**; OpenCode through any of the three. A
-connection is for tabs on this PC: the key is not sent to a server.
+key is never written into a file or onto a command line. Settings an administrator manages
+on the PC are the exception: they come before the tab's, as the CLI's own rules say. Claude
+Code works through a connection whose API is **Anthropic-compatible**; OpenCode through any
+of the three. A connection is for tabs on this PC: the key is not sent to a server.
 
 To have such a tab run security scanners and judge what they find, see
 [Security scans with an AI tab](SECURITY-SCANS.md).

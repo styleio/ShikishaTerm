@@ -40,20 +40,27 @@ ZAP の full scan は、渡したサイトを**攻撃**します。見つけた�
   Claude Code は、接続先を通して初めて動くとき、自分の自動モードについてのお知らせを出し、
   Enter を待つことがあります。お知らせを読んで Enter を押すと、検査が続きます。
 
-ZAP は Docker の中で動くので、ZAP から見ると、自分の PC のサイトは `localhost` ではなく
-`http://host.docker.internal:ポート番号/` です。ネットワーク上のステージング環境は、いつものアドレスです。
+ZAP は Docker の中で動くので、ZAP から見ると、自分の PC のサイトは `localhost` ではありません。
+
+- **Docker Desktop**（Windows、macOS）: ZAP に `http://host.docker.internal:ポート番号/` を渡します。
+- **Linux の Docker Engine**: ZAP の `docker run` に `--network host` を足し、`http://localhost:ポート番号/`
+  を渡します。
+
+ネットワーク上のステージング環境は、どちらでもいつものアドレスです。
 
 ## A — AI がツールを動かす
 
-AI のタブに次を貼り付けます（Windows の場合。macOS と Linux では `%CD%` を `$PWD` に変えます）。
-`STAGING_URL` は、ステージング環境のアドレスに書き換えてください。
+AI のタブに次を貼り付けます。`STAGING_URL` は、ステージング環境のアドレスに書き換えてください。
+フォルダのパスは、AI が自分のシェルと Docker に合う書き方で入れるので、Windows でも macOS でも
+Linux でも同じ文で動きます。
 
 ```text
-Do a security review of this project.
+Do a security review of this project. Run the commands below from this folder, with this
+folder's full path for PROJECT, written the way your shell and Docker need it.
 1) Scan the code with Semgrep:
-   docker run --rm -v "%CD%:/src" semgrep/semgrep semgrep scan --config auto --metrics=off --json -o /src/semgrep.json /src
+   docker run --rm -v "PROJECT:/src" semgrep/semgrep semgrep scan --config auto --metrics=off --json -o /src/semgrep.json /src
 2) Scan the running app at STAGING_URL with ZAP:
-   docker run --rm -v "%CD%:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
+   docker run --rm -v "PROJECT:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
 3) For every finding of both, read the code behind it and decide whether it is real.
 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real
    and how to fix it; then the findings you judged not real, each with why.
@@ -67,12 +74,15 @@ Do a security review of this project.
 ## B — すでにある結果を AI が判断する
 
 先に検査ツールを動かし（CI でも手でも）、`semgrep.json` と `zap.json` をプロジェクトのフォルダに
-置きます。
+置きます。Linux や macOS のシェル、または PowerShell では、次のとおりです。
 
 ```sh
-docker run --rm -v "$PWD:/src" semgrep/semgrep semgrep scan --config auto --metrics=off --json -o /src/semgrep.json /src
-docker run --rm -v "$PWD:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
+docker run --rm -v "${PWD}:/src" semgrep/semgrep semgrep scan --config auto --metrics=off --json -o /src/semgrep.json /src
+docker run --rm -v "${PWD}:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
 ```
+
+コマンドプロンプトでは、`${PWD}` を `%CD%` に変えます。Git Bash では、パスがそのまま Docker に
+届くように、各行の先頭に `MSYS_NO_PATHCONV=1 ` を付けます。
 
 それから AI のタブに次を貼り付けます。
 

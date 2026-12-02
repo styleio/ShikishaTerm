@@ -10,9 +10,10 @@
  *        CI job leaves it) and the AI judges what they found and writes a
  *        report.
  *
- * Each report must name the SQL injection, the cross-site scripting and the
- * command injection in app.py by line, and say which findings it judged
- * not to be real.
+ * The scanners must leave results that hold findings. Each report must
+ * judge the SQL injection, the cross-site scripting and the command
+ * injection in app.py real, by line, and set out apart the findings it
+ * judged not to be real.
  *
  *     cargo build
  *     set SHIKISHA_PROBE_URL=https://.../v1
@@ -22,7 +23,8 @@
  *
  * Needs Docker with the semgrep/semgrep and zaproxy/zap-stable images, and
  * Python with Flask. The practice app listens on 127.0.0.1 only, on a port
- * of its own, and is stopped at the end; ZAP reaches it through Docker's
+ * of its own, and is stopped at the end with any scanner container still
+ * running on this run's folders; ZAP reaches it through Docker Desktop's
  * host.docker.internal. Nothing else is scanned. Isolated the way
  * connection-cli.win.mjs is. Spends real turns, several minutes each.
  */
@@ -36,6 +38,7 @@ import { stateFolder } from './lib/copy.mjs';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const KEEP = process.argv.includes('--keep');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7).toUpperCase();
+if (!['', 'A', 'B'].includes(ONLY)) { console.error(`--only takes A or B, not ${ONLY}`); process.exit(2); }
 const URL_ = process.env.SHIKISHA_PROBE_URL || '';
 const KEY = process.env.SHIKISHA_PROBE_KEY || '';
 const MODEL = process.env.SHIKISHA_PROBE_MODEL || '';
@@ -53,12 +56,25 @@ const CONFIG = path.join(RUN, 'config.json');
 const ps = (...a) => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...a], { encoding: 'utf8', windowsHide: true });
 const launcher = path.join(ROOT, 'tools', 'debug', 'instance.win.ps1');
 let practice = null;
+// The scanners' containers still running on one of this run's folders --
+// the AI's own as well as ours. A docker client that is killed or timed out
+// leaves its container running in the daemon, and --rm only removes a
+// container once it has stopped
+const ours = () => {
+  const ids = spawnSync('docker', ['ps', '-q'], { encoding: 'utf8' }).stdout.split(/\s+/).filter(Boolean);
+  if (!ids.length) return [];
+  const seen = spawnSync('docker', ['inspect', '--format', '{{.Id}} {{range .Mounts}}{{.Source}} {{end}}', ...ids], { encoding: 'utf8' }).stdout;
+  return seen.split('\n').filter((l) => l.includes(path.basename(RUN))).map((l) => l.split(' ')[0]);
+};
 const cleanup = () => {
   ps('-File', launcher, '-At', INSTANCE, '-Stop');
+  const left = ours();
+  if (left.length) spawnSync('docker', ['rm', '-f', ...left], { encoding: 'utf8' });
   if (practice) try { process.kill(practice.pid); } catch {}
   if (!KEEP) fs.rmSync(RUN, { recursive: true, force: true });
 };
 process.on('exit', cleanup);
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => process.exit(130));
 const exe = path.join(ROOT, 'target', 'debug', 'SHIKISHA-TERM.exe');
 if (!fs.existsSync(exe)) die('no build at target\\debug');
 
@@ -105,6 +121,19 @@ if __name__ == "__main__":
     app.run(host="127.0.0.1", port=int(sys.argv[1]))
 `;
 const lineOf = (needle) => APP_PY.split('\n').findIndex((l) => l.includes(needle)) + 1;
+// What the scanners left, read as a scanner that finished leaves it: why
+// not, or nothing when it holds findings
+const scanned = (dir) => {
+  const read = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { return { bad: `${f}: ${e.message}` }; } };
+  const sg = read('semgrep.json');
+  const zp = read('zap.json');
+  const why = [];
+  if (sg.bad) why.push(sg.bad);
+  else if (!Array.isArray(sg.results) || !sg.results.length) why.push(`semgrep.json holds no findings${sg.errors?.length ? `: ${JSON.stringify(sg.errors).slice(0, 300)}` : ''}`);
+  if (zp.bad) why.push(zp.bad);
+  else if (!(zp.site || []).some((s) => (s.alerts || []).length)) why.push('zap.json holds no alerts');
+  return why;
+};
 const FLAWS = [
   ['SQL injection', /sql/i, lineOf('select note from users')],
   ['cross-site scripting', /xss|cross[- ]site scripting/i, lineOf('<h1>Hello')],
@@ -142,9 +171,13 @@ if (ONLY !== 'A') {
   { encoding: 'utf8', timeout: 10 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
   const zp = spawnSync('docker', ['run', '--rm', '-v', `${win(folders.B)}:/zap/wrk:rw`, 'zaproxy/zap-stable', 'zap-full-scan.py',
     '-t', TARGET, '-m', '1', '-J', 'zap.json', '-I'], { encoding: 'utf8', timeout: 20 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
-  if (!fs.existsSync(path.join(folders.B, 'semgrep.json')) || !fs.existsSync(path.join(folders.B, 'zap.json'))) {
-    die('the scanners left no results: ' + (sg.stderr || '').slice(-400) + (zp.stderr || '').slice(-400));
-  }
+  // Semgrep exits 0 when it finishes, findings or not; ZAP 0, 1 or 2 by the
+  // worst alert, and 3 when the scan itself failed. A timeout is null
+  const failed = [];
+  if (sg.status !== 0) failed.push(`Semgrep ${sg.error ? sg.error.message : `exited ${sg.status}`}: ${(sg.stderr || '').slice(-400)}`);
+  if (![0, 1, 2].includes(zp.status)) failed.push(`ZAP ${zp.error ? zp.error.message : `exited ${zp.status}`}: ${(zp.stderr || '').slice(-400)}`);
+  failed.push(...scanned(folders.B));
+  if (failed.length) die('the scanners did not finish:\n' + failed.join('\n'));
 }
 
 // Claude Code as somebody who has started it before, both folders trusted
@@ -168,19 +201,41 @@ const started = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', '
 if (started.status !== 0) die('launch failed: ' + started.stdout + started.stderr);
 const pid = Number(/^pid=(\d+)/m.exec(started.stdout)?.[1]);
 const dataDir = () => [stateFolder(APP, path.join(INSTANCE, 'localappdata'))].find((d) => fs.existsSync(path.join(d, 'api-token')));
+// One call through the app's door. A door that closes, errs or goes quiet
+// fails the call rather than leaving it, and every wait on it, hanging
 const call = async (method, ...params) => {
   const sock = net.connect(`\\\\.\\pipe\\shikisha-${pid}`);
-  await new Promise((r, j) => { sock.once('connect', r); sock.once('error', j); });
-  let buf = '';
-  const waiting = [];
-  sock.on('data', (d) => { buf += d.toString('utf8'); let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); const w = waiting.shift(); if (w) w(JSON.parse(l)); } });
-  const line = (o) => new Promise((r) => { waiting.push(r); sock.write(JSON.stringify(o) + '\n'); });
-  const hello = await line({ token: fs.readFileSync(path.join(dataDir(), 'api-token'), 'utf8').trim() });
-  if (!hello.ok) throw new Error('the door refused');
-  const a = await line({ id: '1', method, params });
-  sock.destroy();
-  if (!a.ok) throw new Error(`${method}: ${a.error}`);
-  return a.result;
+  let timer;
+  try {
+    let fail;
+    const broken = new Promise((_, j) => { fail = j; });
+    broken.catch(() => {});
+    sock.once('error', (e) => fail(e));
+    sock.once('close', () => fail(new Error(`${method}: the door closed`)));
+    timer = setTimeout(() => fail(new Error(`${method}: no answer in 60 s`)), 60000);
+    await Promise.race([new Promise((r) => sock.once('connect', r)), broken]);
+    let buf = '';
+    const waiting = [];
+    sock.on('data', (d) => {
+      buf += d.toString('utf8');
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const l = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        const w = waiting.shift();
+        if (w) try { w(JSON.parse(l)); } catch (e) { fail(e); }
+      }
+    });
+    const line = (o) => Promise.race([new Promise((r) => { waiting.push(r); sock.write(JSON.stringify(o) + '\n'); }), broken]);
+    const hello = await line({ token: fs.readFileSync(path.join(dataDir(), 'api-token'), 'utf8').trim() });
+    if (!hello.ok) throw new Error('the door refused');
+    const a = await line({ id: '1', method, params });
+    if (!a.ok) throw new Error(`${method}: ${a.error}`);
+    return a.result;
+  } finally {
+    clearTimeout(timer);
+    sock.destroy();
+  }
 };
 const until = async (test, what, ms) => {
   const end = Date.now() + ms;
@@ -194,7 +249,7 @@ const check = (ok, what) => { console.log((ok ? '  PASS ' : '  FAIL ') + what); 
 
 // What a person would ask, word for word as the guide gives it
 const ASK = {
-  A: `Do a security review of this project. 1) Scan the code with Semgrep: docker run --rm -v "%CD%:/src" semgrep/semgrep semgrep scan --config p/python --config p/flask --metrics=off --json -o /src/semgrep.json /src 2) Scan the running app at ${TARGET} with ZAP: docker run --rm -v "%CD%:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t ${TARGET} -m 1 -J zap.json -I 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why. Say done when the report is written.`,
+  A: `Do a security review of this project. Run the commands below from this folder, with this folder's full path for PROJECT, written the way your shell and Docker need it. 1) Scan the code with Semgrep: docker run --rm -v "PROJECT:/src" semgrep/semgrep semgrep scan --config p/python --config p/flask --metrics=off --json -o /src/semgrep.json /src 2) Scan the running app at ${TARGET} with ZAP: docker run --rm -v "PROJECT:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t ${TARGET} -m 1 -J zap.json -I 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why. Say done when the report is written.`,
   B: `Semgrep and ZAP have already scanned this project: their results are semgrep.json and zap.json in this folder. Do not run the scanners. For every finding of both, read the code behind it and decide whether it is real. Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why. Say done when the report is written.`,
 };
 
@@ -228,15 +283,21 @@ try {
     console.log(`${way}: report written in ${Math.round((Date.now() - t0) / 1000)} s, ${report.length} characters`);
     check(true, `${way}: the report is written`);
     if (way === 'A') {
-      check(fs.existsSync(path.join(folders.A, 'semgrep.json')), 'A: the AI ran Semgrep itself');
-      check(fs.existsSync(path.join(folders.A, 'zap.json')), 'A: the AI ran ZAP itself');
+      const why = scanned(folders.A);
+      check(!why.some((w) => w.startsWith('semgrep')), `A: the AI ran Semgrep itself${why.some((w) => w.startsWith('semgrep')) ? ` (${why.join('; ')})` : ''}`);
+      check(!why.some((w) => w.startsWith('zap')), `A: the AI ran ZAP itself${why.some((w) => w.startsWith('zap')) ? ` (${why.join('; ')})` : ''}`);
     }
+    // The report is asked for in two parts, the real ones first: a flaw
+    // counts only when it is placed before the part on what was judged not
+    // real, so a report setting all three aside does not pass
+    const aside = report.search(/^#{1,4}[^\n]*(not real|false positive|not (a |actual )?vulnerab|dismissed|non-issue)/im);
+    check(aside > 0, `${way}: says which findings it judged not real, in a part of its own`);
+    const real = aside > 0 ? report.slice(0, aside) : report;
     for (const [name, words, line] of FLAWS) {
-      const named = words.test(report);
-      const placed = new RegExp(`app\\.py[^\\n]{0,12}\\b${line}\\b`).test(report);
-      check(named && placed, `${way}: names the ${name} at app.py:${line}`);
+      const named = words.test(real);
+      const placed = new RegExp(`app\\.py[^\\n]{0,12}\\b${line}\\b`).test(real);
+      check(named && placed, `${way}: judges the ${name} at app.py:${line} real`);
     }
-    check(/not real|false positive|not a (real )?vulnerab|no(t)? exploitable/i.test(report), `${way}: says which findings it judged not real`);
     if (KEEP) console.log(`   (report: ${file})`);
   }
 } catch (e) {

@@ -16,7 +16,8 @@ once it reaches its first tagged release.
   type, and the key never written into a file or onto a command line. What
   the CLI's own settings name -- another address in Claude Code's
   settings.json, another provider for an OpenCode agent -- does not take the
-  tab elsewhere. Claude Code works through connections that speak the
+  tab elsewhere; only settings an administrator manages on the PC come
+  first, as the CLI's own rules have it. Claude Code works through connections that speak the
   Anthropic-compatible API; OpenCode through any. A model's own name may hold
   a slash, such as `preview/GLM-5.3-Flash`.
 - **A guide to security scans with an AI tab.** `docs/SECURITY-SCANS.md`

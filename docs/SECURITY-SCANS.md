@@ -43,20 +43,27 @@ anyone else's. Semgrep only reads files and is safe on any code you have.
   about its auto mode and wait for Enter. Read it and press Enter; the scan goes on from
   there.
 
-ZAP runs inside Docker, so a site on your own PC is `http://host.docker.internal:PORT/`
-to it, not `localhost`. A staging site on the network is its usual address.
+ZAP runs inside Docker, so a site on your own PC is not `localhost` to it:
+
+- **Docker Desktop** (Windows, macOS): give ZAP `http://host.docker.internal:PORT/`.
+- **Docker Engine on Linux**: add `--network host` to ZAP's `docker run` and give it
+  `http://localhost:PORT/`.
+
+A staging site on the network is its usual address either way.
 
 ## A — the AI runs the scanners
 
-Paste into the AI tab (on Windows; on macOS and Linux write `$PWD` for `%CD%`), with your
-staging site's address for `STAGING_URL`:
+Paste into the AI tab, with your staging site's address for `STAGING_URL`. The AI writes
+the folder's path the way its own shell and Docker need it, so the same prompt works on
+Windows, macOS and Linux:
 
 ```text
-Do a security review of this project.
+Do a security review of this project. Run the commands below from this folder, with this
+folder's full path for PROJECT, written the way your shell and Docker need it.
 1) Scan the code with Semgrep:
-   docker run --rm -v "%CD%:/src" semgrep/semgrep semgrep scan --config auto --metrics=off --json -o /src/semgrep.json /src
+   docker run --rm -v "PROJECT:/src" semgrep/semgrep semgrep scan --config auto --metrics=off --json -o /src/semgrep.json /src
 2) Scan the running app at STAGING_URL with ZAP:
-   docker run --rm -v "%CD%:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
+   docker run --rm -v "PROJECT:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
 3) For every finding of both, read the code behind it and decide whether it is real.
 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real
    and how to fix it; then the findings you judged not real, each with why.
@@ -69,12 +76,15 @@ minutes; a large site wants more.
 ## B — the AI judges results that are already there
 
 Run the scanners first — in CI, or by hand — so that `semgrep.json` and `zap.json` are in the
-project folder:
+project folder. In a Linux or macOS shell, or in PowerShell:
 
 ```sh
-docker run --rm -v "$PWD:/src" semgrep/semgrep semgrep scan --config auto --metrics=off --json -o /src/semgrep.json /src
-docker run --rm -v "$PWD:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
+docker run --rm -v "${PWD}:/src" semgrep/semgrep semgrep scan --config auto --metrics=off --json -o /src/semgrep.json /src
+docker run --rm -v "${PWD}:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
 ```
+
+In the Command Prompt, write `%CD%` for `${PWD}`. In Git Bash, start each line with
+`MSYS_NO_PATHCONV=1 ` so that the path reaches Docker as it is.
 
 Then paste into the AI tab:
 
