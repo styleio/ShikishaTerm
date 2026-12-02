@@ -1165,17 +1165,20 @@ pub struct Afterword {
     path: std::path::PathBuf,
     /// Where its record stood as it answered: what it says after is read
     from: u64,
-    /// The last thing it had said then. What it says woken by its own work
-    /// is read as more of that: the record keeps no turn of anybody's in
-    /// between (the CLI's note that the work is over is nobody speaking),
-    /// so the two are one thing said, and what is new is what it grew by
+    /// The last thing it had said then, moved on to what it was last told
+    /// to have said. What it says woken by its own work is read as more of
+    /// that: the record keeps no turn of anybody's in between (the CLI's
+    /// note that the work is over is nobody speaking), so the two are one
+    /// thing said, and what is new is what it grew by
     said: String,
+    /// Still writing as the watch began -- its line for the chat, given up
+    /// on before it was said: what it said is taken once it rests, and is
+    /// not something said by itself
+    unsettled: bool,
     until: Instant,
     /// Seen at work since it was last read
     worked: bool,
     quiet_since: Option<Instant>,
-    /// The last it was told to have said by itself
-    told: Option<String>,
 }
 
 /// What a tab watched after its answer has come to ([`after_step`])
@@ -1209,10 +1212,10 @@ pub fn afterword(a: &Ask, t: &Tab, caller_box: &str, caller_id: &str) -> Option<
         path,
         from,
         said,
+        unsettled: !turn_over(t.state),
         until: Instant::now() + AFTER_WATCH,
-        worked: false,
+        worked: t.state == TabState::Busy,
         quiet_since: None,
-        told: None,
     })
 }
 
@@ -1243,12 +1246,17 @@ pub fn after_step(w: &mut Afterword, t: Option<&Tab>) -> AfterSays {
         return AfterSays::Drop;
     }
     let Some(now_said) = last_said(&page) else { return AfterSays::Nothing };
-    if now_said == w.said || w.told.as_deref() == Some(now_said.as_str()) {
+    if std::mem::take(&mut w.unsettled) {
+        w.said = now_said;
         return AfterSays::Nothing;
     }
-    // What it grew by since its answer; all of it, where it is something else
+    if now_said == w.said {
+        return AfterSays::Nothing;
+    }
+    // What it grew by since it was last read; all of it, where it is
+    // something else
     let reply = now_said.strip_prefix(w.said.as_str()).map(str::trim).filter(|r| !r.is_empty()).unwrap_or(&now_said).to_string();
-    w.told = Some(now_said);
+    w.said = now_said;
     AfterSays::Said { reply, more: t.works_on() }
 }
 
@@ -1301,6 +1309,8 @@ pub struct Told {
     pub words: Option<u64>,
     /// When the program's hook said it is asking (`Tab::hook_question_at`)
     pub hook: Option<u64>,
+    /// Seen at work since it was told, if only for a moment
+    pub worked: bool,
 }
 
 impl Told {
@@ -1521,6 +1531,8 @@ pub fn step(
             // is not that ([`QUESTION_FORGOTTEN`])
             if busy_since.elapsed() >= QUESTION_FORGOTTEN {
                 a.question_told = None;
+            } else if let Some(told) = a.question_told.as_mut() {
+                told.worked = true;
             }
             // The screen says busy; the record may know better. A record here
             // is read every few seconds; one on another machine through
@@ -1584,11 +1596,16 @@ pub fn step(
             // another choice, a redraw, a clock on screen ask nothing new. A
             // question its hook reported before the screen drew it has no
             // words yet, and is the same one when they come
-            let seen = Told { at: now, words: t.question_matched().map(screen_mark), hook: t.hook_question_at() };
+            let seen = Told { at: now, words: t.question_matched().map(screen_mark), hook: t.hook_question_at(), worked: false };
             // Another one is told only once the last has stood a while: the
             // same dialog redrawn with a clock or a spinner in it reads as
-            // another every tick ([`QUESTION_RETELL`])
-            let new = a.question_told.is_none_or(|was| was.another(&seen) && was.at.elapsed() >= QUESTION_RETELL);
+            // another every tick ([`QUESTION_RETELL`]). A tab seen at work
+            // since -- the first approved, the next tool's dialog drawn a
+            // moment after -- has moved on to another sooner
+            let new = a.question_told.is_none_or(|was| {
+                let stood = if was.worked { QUESTION_FORGOTTEN } else { QUESTION_RETELL };
+                was.another(&seen) && was.at.elapsed() >= stood
+            });
             if !new {
                 if let Some(was) = a.question_told.as_mut() {
                     was.fill_in(&seen);
@@ -2650,6 +2667,17 @@ Your full answer is kept separately. Reply with only one short line.";
         }
         t.hook_says(TabState::Question, 41);
         assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Answer(_)), "another, once the last has stood a while");
+        // The first approved and the next tool's dialog drawn a moment after:
+        // at work in between, if only for a moment, it is told sooner
+        t.state = TabState::Busy;
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Nothing));
+        t.state = TabState::Question;
+        t.hook_says(TabState::Question, 50);
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Nothing), "not on the very next look");
+        if let Some(told) = a.question_told.as_mut() {
+            told.at = Instant::now() - QUESTION_FORGOTTEN;
+        }
+        assert!(matches!(step(&mut a, Some(&t), false, None, true), Step::Answer(_)), "the next dialog was held back half a minute");
     }
 
     /// The end of a turn comes by two hooks: the reply, and the list of what
@@ -2707,10 +2735,10 @@ Your full answer is kept separately. Reply with only one short line.";
             path: rec.path().to_path_buf(),
             from: std::fs::metadata(rec.path()).unwrap().len(),
             said: "Running the suite in the background; waiting for the results.".into(),
+            unsettled: false,
             until: Instant::now() + AFTER_WATCH,
             worked: false,
             quiet_since: None,
-            told: None,
         };
         let settle = |w: &mut Afterword| w.quiet_since = Some(Instant::now() - AFTER_SETTLE);
         t.state = TabState::Done;
@@ -2735,6 +2763,16 @@ Your full answer is kept separately. Reply with only one short line.";
         t.state = TabState::Done;
         settle(&mut w);
         assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Nothing);
+        // Woken again by a second command: only what is new
+        lines.push(json!({"type": "user", "message": {"role": "user", "content": "<task-notification>\n<task-id>b2</task-id>\n</task-notification>"}}));
+        lines.push(ended("The benchmark is 4% faster."));
+        lines.push(turn_end.clone());
+        std::fs::write(rec.path(), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        t.state = TabState::Busy;
+        after_step(&mut w, Some(&t));
+        t.state = TabState::Done;
+        settle(&mut w);
+        assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Said { reply: "The benchmark is 4% faster.".into(), more: false });
         // The person speaks to it: what it says now is theirs
         lines.push(said("user", "Thanks. Now tidy the README."));
         lines.push(ended("The README is tidied."));
@@ -2749,6 +2787,18 @@ Your full answer is kept separately. Reply with only one short line.";
         assert_eq!(after_step(&mut w, None), AfterSays::Drop);
         w.until = Instant::now();
         assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Drop);
+        // Still writing as the watch began (its line, given up on before it
+        // was said): what it says then is not said by itself
+        let lined = record(&[said("user", q), ended("The answer."), ended("One short line."), json!({"type": "system", "subtype": "turn_duration", "durationMs": 900})]);
+        w.path = lined.path().to_path_buf();
+        w.from = std::fs::metadata(lined.path()).unwrap().len() - 1;
+        w.said = "The answer.".into();
+        w.unsettled = true;
+        w.until = Instant::now() + AFTER_WATCH;
+        w.worked = true;
+        settle(&mut w);
+        assert_eq!(after_step(&mut w, Some(&t)), AfterSays::Nothing, "its line was passed on as said by itself");
+        assert!(!w.unsettled && w.said.ends_with("One short line."));
     }
 
     /// A question is told again only when it is another: other words on its
@@ -2756,7 +2806,7 @@ Your full answer is kept separately. Reply with only one short line.";
     #[test]
     fn a_question_is_another_by_its_words_or_else_by_its_hook() {
         let at = Instant::now();
-        let q = |words, hook| Told { at, words, hook };
+        let q = |words, hook| Told { at, words, hook, worked: false };
         assert!(q(Some(1), None).another(&q(Some(2), None)), "other words");
         assert!(!q(Some(1), Some(5)).another(&q(Some(1), Some(9))), "the same words");
         assert!(q(None, Some(5)).another(&q(None, Some(9))), "two hook-only questions");

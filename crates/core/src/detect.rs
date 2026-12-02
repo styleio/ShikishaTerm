@@ -633,8 +633,13 @@ impl Detector {
         // a later line are something it printed or read on the way -- a
         // command's output, a file -- and it is working, not asking: such a
         // tab was told to be waiting on a person 33 times in as many seconds
-        // (2026-12-02). Its hook still says when it truly asks
+        // (2026-12-02). Its hook still says when it truly asks. Only for a CLI
+        // whose dialogs are drawn so (`ProfileFile::busy_below_is_output`):
+        // Gemini writes a busy word of its under its own dialog
         let below = |at: usize| {
+            if !self.profile.busy_below_is_output {
+                return false;
+            }
             let next_line = screen_text[at..].find('\n').map_or(screen_text.len(), |i| at + i);
             self.profile.busy.iter().any(|r| r.find_at(screen_text, next_line).is_some())
         };
@@ -699,6 +704,7 @@ mod tests {
 
             opened_args: vec![],
             paste_needs_typed_request: false,
+            busy_below_is_output: false,
             install_url: None,
             install_on_linux: None,
             signed_in_on_linux: None,
@@ -778,6 +784,11 @@ mod tests {
         let mut d = Detector::new(crate::profile::load_for_command("codex"));
         let codex = "• Working (5s • esc to interrupt)\n\nWould you like to run the following command?\n\n  $ cargo test\n\n› 1. Yes, proceed\n  2. No";
         assert_eq!(d.tick(codex, 0, 0), TabState::Question);
+        // Gemini writes a busy word of its under its dialog, and no hook of
+        // its says it asks: a dialog for it whatever is below
+        let mut d = Detector::new(crate::profile::load_for_command("gemini"));
+        let gemini = "│ Allow execution of: 'cargo test'?\n│ ● 1. Yes, allow once\n│   2. No\n\n⠏ Waiting for user confirmation...";
+        assert_eq!(d.tick(gemini, 0, 0), TabState::Question, "Gemini's dialog was taken for output");
     }
 
     #[test]

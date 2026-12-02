@@ -59,11 +59,13 @@ once it reaches its first tagged release.
   second.** A Claude Code tab running a command, with permission prompts
   switched off, was reported 33 times in as many seconds as "waiting for a
   person to approve or choose". The screens differed only in the spinner
-  and the seconds counting. Words like a question in output above the
-  CLI's own "at work" mark are no longer taken for a question. Another
-  question is told only once the last has stood half a minute, and a
-  moment at work between two looks at the same dialog does not make it a
-  new one.
+  and the seconds counting. Words like a question in output above Claude
+  Code's own "at work" mark are no longer taken for a question (Gemini,
+  which writes a busy word under its own dialogs, is read as before).
+  Another question while the tab still waits is told once the last has
+  stood half a minute, or two seconds once the tab has been seen at work
+  in between, and a moment at work between two looks at the same dialog
+  does not make it a new one.
 - **Saying mail is dealt with works from PowerShell.** `shikisha inbox
   '{"dealt":668}'` typed in PowerShell reached the app as `{dealt:668}`,
   because PowerShell takes the inner quotes out of what it hands a `.cmd`.
