@@ -61,6 +61,31 @@ once it reaches its first tagged release.
   there.
 
 ### Fixed
+- **What an AI asked says after it is woken by its own work reaches the AI
+  that asked.** A Claude Code tab asked to build something put its test
+  suite in the background, ended its turn with "waiting for the results",
+  and wrote its report when the suite was over. The AI that asked heard
+  only "waiting for the results", and the reports of three such tabs
+  reached nobody for an hour. Its reply came by one hook at the end of the
+  turn and its list of work still running by another, at the same moment:
+  taken before the list, the reply was the answer. The hook that brings
+  the reply now brings the list with it, from the same event, so the two
+  arrive together -- a conversation taken up again with `--resume`
+  included. A hook on another machine set up by an older version, which
+  passes no list, has its reply wait a moment for the list instead. And a tab that answered is watched for up to two
+  hours: what it says by itself after, with nobody speaking to it, goes
+  into the asking AI's inbox.
+- **A tab at work is no longer told to be waiting for a person every
+  second.** A Claude Code tab running a command, with permission prompts
+  switched off, was reported 33 times in as many seconds as "waiting for a
+  person to approve or choose". The screens differed only in the spinner
+  and the seconds counting. Words like a question in output above Claude
+  Code's own "at work" mark are no longer taken for a question (Gemini,
+  which writes a busy word under its own dialogs, is read as before).
+  Another question while the tab still waits is told once the last has
+  stood half a minute, or two seconds once the tab has been seen at work
+  in between, and a moment at work between two looks at the same dialog
+  does not make it a new one.
 - **Saying mail is dealt with works from PowerShell.** `shikisha inbox
   '{"dealt":668}'` typed in PowerShell reached the app as `{dealt:668}`,
   because PowerShell takes the inner quotes out of what it hands a `.cmd`.

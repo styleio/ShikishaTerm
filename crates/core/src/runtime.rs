@@ -1233,6 +1233,7 @@ fn tend_asks(
     log: &mut crate::convo::Log,
     opened: &mut Vec<(String, i64)>,
     begun: &mut Vec<Begun>,
+    afterwords: &mut Vec<crate::asktab::Afterword>,
 ) {
     use crate::asktab::{Phase, Step};
     let line_max = config::confer().line_max;
@@ -1331,6 +1332,14 @@ fn tend_asks(
         let same_folder = match (caller.and_then(|t| t.cwd()), target.and_then(|t| t.cwd())) {
             (Some(x), Some(y)) => Some(crate::sessionfind::same_folder(x, y)),
             _ => None,
+        };
+        // An ask over with its answer: the tab is watched for what it goes on
+        // to say by itself (`asktab::Afterword`), one watch to a tab
+        let mut watch_after = |a: &crate::asktab::Ask| {
+            if let Some(w) = target.and_then(|t| crate::asktab::afterword(a, t, &caller_box, &caller_id)) {
+                afterwords.retain(|x| x.target_uid != w.target_uid);
+                afterwords.push(w);
+            }
         };
         match crate::asktab::step(a, target, caller_free, same_folder, away.is_none()) {
             Step::Nothing => true,
@@ -1478,6 +1487,11 @@ fn tend_asks(
                 // So is what a tab said while work it started went on behind
                 // its prompt (`asktab::Ask::so_far`)
                 let pending = matches!(state.as_str(), "PENDING" | "QUESTION" | "WORKING");
+                // The answer, and no line owed: the ask is over here. One
+                // whose line is owed is over at its line (`Step::Lined`)
+                if state == "DONE" && !owes {
+                    watch_after(a);
+                }
                 let reply = v["reply"].as_str().map(str::to_string);
                 // How an answer that is not a reply reads in the inbox, should
                 // nobody hold the line for it any more
@@ -1549,7 +1563,11 @@ fn tend_asks(
                     let state = if a.so_far.is_some() { "WORKING" } else { "DONE" };
                     log.answer_lined(&desk, ask, &target, state, a.held.as_deref(), line_max);
                 }
-                a.carry_on()
+                let on = a.carry_on();
+                if !on {
+                    watch_after(a);
+                }
+                on
             }
             Step::Hand(text) => {
                 orchestra.mail_tab(&caller_box, &a.target, &crate::asktab::handed_subject(&a.target), &text);
@@ -1566,6 +1584,47 @@ fn tend_asks(
         }
     }
 }
+/// The tabs that answered, watched for what they go on to say by themselves
+/// (`asktab::Afterword`): said, it goes into the asker's inbox as more of the
+/// answer. A tab asked again is followed by that ask instead
+fn tend_afterwords(
+    afterwords: &mut Vec<crate::asktab::Afterword>,
+    asks: &[crate::asktab::Ask],
+    desks: &[config::Desk],
+    desk_index: usize,
+    tabs: &[Tab],
+    desk_tabs: &[Vec<Tab>],
+    orchestra: &mut crate::orch::Orchestra,
+) {
+    use crate::asktab::AfterSays;
+    let here = desks.get(desk_index).map(|d| d.uid.as_str());
+    afterwords.retain_mut(|w| {
+        let Some(uid) = w.target_uid.clone() else { return false };
+        if asks.iter().any(|a| ask_key(a) == uid) {
+            return false;
+        }
+        let among: &[Tab] = match w.desk.as_deref() {
+            Some(id) if Some(id) != here => {
+                desks.iter().position(|d| d.uid == id).and_then(|i| desk_tabs.get(i)).map_or(&[][..], |v| v.as_slice())
+            }
+            _ => tabs,
+        };
+        match crate::asktab::after_step(w, among.iter().find(|t| t.uid() == uid)) {
+            AfterSays::Nothing => true,
+            AfterSays::Drop => false,
+            AfterSays::Said { reply, more } => {
+                let text = crate::asktab::afterword_text(&w.target, &reply, more);
+                orchestra.mail_tab(&w.caller_box, &w.target, &crate::asktab::handed_subject(&w.target), &text);
+                append_hook_log(&format!(
+                    "ask_tab: {} went on by itself after its answer; what it said is in {}'s inbox",
+                    w.target, w.caller_id
+                ));
+                true
+            }
+        }
+    });
+}
+
 /// A conversation begun by an AI asking another, for the deciding AI to
 /// place beside the desk's recent ones
 struct Begun {
@@ -2665,6 +2724,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
     // Asks from one tab to another that are waiting for a reply (ask_tab), and
     // how many each caller has made in its current turn
     let mut tab_asks: Vec<crate::asktab::Ask> = Vec::new();
+    let mut afterwords: Vec<crate::asktab::Afterword> = Vec::new();
     // How each CLI stands with the skill for asking another tab (see `skill`)
     let mut skill_view = crate::skill::statuses();
     let mut skill_seen = std::time::Instant::now();
@@ -5868,6 +5928,16 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                         // The conversation that ended, when the hook says: one an AI
                         // ran inside the tab is no line of the tab's
                         let from = call.params.get(1).and_then(serde_json::Value::as_str);
+                        // What still runs beside it, from the same event as what it
+                        // said: taken first, so the reply is never read without it
+                        // (`agenthook::list_for_reply`)
+                        if let Some(running) = crate::agenthook::list_with_reply(call.params.get(2))
+                            && let Some(t) = call.caller.as_deref().and_then(|c| tabs.iter_mut().find(|t| t.called() == c))
+                            && t.is_its_conversation(from)
+                            && !from.is_some_and(crate::agenthook::is_side_thread)
+                        {
+                            t.running_says(&running);
+                        }
                         // On whichever desk it is: an ask is followed on a desk not in
                         // front too (`tend_asks`), and its answer ends there
                         let me = call
@@ -6408,6 +6478,10 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
             }
         }
 
+        // Tabs that answered, watched for what they go on to say by themselves
+        if !afterwords.is_empty() {
+            tend_afterwords(&mut afterwords, &tab_asks, &desks, desk_index, &tabs, &desk_tabs, &mut orchestra);
+        }
         // Asks waiting on another tab: a look at each, every turn of the loop
         if !tab_asks.is_empty()
             && let Some(eng) = engine.as_ref()
@@ -6427,6 +6501,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                 &mut convo_log,
                 &mut opened,
                 &mut begun,
+                &mut afterwords,
             );
             if let Some((desk, thread)) = opened.pop() {
                 confer_open = (confer_open.0 + 1, desk, thread);

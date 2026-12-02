@@ -35,6 +35,7 @@
   "silence_ms": 2000,
   "skills": "{home}/.claude/skills",
   "paste_needs_typed_request": true,
+  "busy_below_is_output": true,
   "interrupt": ["esc"],
   "resume": {
     "new_id": [

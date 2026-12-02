@@ -169,6 +169,15 @@ pub struct ProfileFile {
     /// a paste, so it must not be given one
     #[serde(default)]
     pub paste_needs_typed_request: bool,
+    /// This CLI draws a dialog in place of its prompt, and never with its
+    /// own "at work" mark (`busy_patterns`) on a line below it: words like a
+    /// question with that mark below them are output it is working through.
+    /// Claude Code: a tab running a command was told to be waiting on a
+    /// person 33 times in as many seconds (2026-12-02). Not every CLI: Gemini
+    /// draws "Waiting for user confirmation" under its dialog, and that is a
+    /// busy pattern of its
+    #[serde(default)]
+    pub busy_below_is_output: bool,
     /// Where the person reads how to install this CLI, for a tab that could
     /// not start because it is not on this PC. The maker's own page: this app
     /// does not install anybody's program on this PC for them
@@ -587,6 +596,8 @@ pub struct Profile {
     pub skills: Option<String>,
     /// Typed words go before a paste (see `ProfileFile::paste_needs_typed_request`)
     pub typed_request: bool,
+    /// See `ProfileFile::busy_below_is_output`
+    pub busy_below_is_output: bool,
 }
 
 impl Profile {
@@ -609,6 +620,7 @@ impl Profile {
             helpers: Vec::new(),
             skills: None,
             typed_request: false,
+            busy_below_is_output: false,
         }
     }
 
@@ -638,6 +650,7 @@ impl Profile {
             helpers: f.helpers,
             skills: f.skills,
             typed_request: f.paste_needs_typed_request,
+            busy_below_is_output: f.busy_below_is_output,
             name: f.name,
         })
     }

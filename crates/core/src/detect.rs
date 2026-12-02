@@ -233,6 +233,8 @@ pub struct Aside {
     /// Whether the CLI has handed over its whole list at least once: from
     /// then on it is the one that says what runs beside it (see [`Aside::speaks`])
     listed: bool,
+    /// When it last handed over its whole list
+    listed_at: Option<std::time::Instant>,
 }
 
 impl Aside {
@@ -255,6 +257,12 @@ impl Aside {
         self.helpers = running.helpers.iter().map(|id| (id.clone(), now)).collect();
         self.other = running.other.then_some(now);
         self.listed = true;
+        self.listed_at = Some(now);
+    }
+
+    /// When the CLI last handed over its whole list of what runs beside it
+    pub fn listed_at(&self) -> Option<std::time::Instant> {
+        self.listed_at
     }
 
     /// Whether the CLI says for itself what runs beside its conversation: it
@@ -605,7 +613,7 @@ impl Detector {
         let bell_rang = bell_count > self.last_bell;
         self.last_bell = bell_count;
 
-        self.question_matched = self
+        let asked = self
             .profile
             .question
             .iter()
@@ -619,7 +627,24 @@ impl Detector {
                 let line = screen_text[m.start()..].lines().next().unwrap_or_default();
                 let head = screen_text[..m.start()].rsplit('\n').next().unwrap_or_default();
                 (!choice_line(&format!("{head}{line}")), m.start())
-            })
+            });
+        // A dialog is the last thing a CLI draws, in place of its prompt. The
+        // words of one with the CLI's own "at work" mark drawn below them on
+        // a later line are something it printed or read on the way -- a
+        // command's output, a file -- and it is working, not asking: such a
+        // tab was told to be waiting on a person 33 times in as many seconds
+        // (2026-12-02). Its hook still says when it truly asks. Only for a CLI
+        // whose dialogs are drawn so (`ProfileFile::busy_below_is_output`):
+        // Gemini writes a busy word of its under its own dialog
+        let below = |at: usize| {
+            if !self.profile.busy_below_is_output {
+                return false;
+            }
+            let next_line = screen_text[at..].find('\n').map_or(screen_text.len(), |i| at + i);
+            self.profile.busy.iter().any(|r| r.find_at(screen_text, next_line).is_some())
+        };
+        self.question_matched = asked
+            .filter(|m| !below(m.start()))
             .map(|m| question_region(screen_text, m.start()));
         if self.question_matched.is_some() {
             self.state = TabState::Question;
@@ -679,6 +704,7 @@ mod tests {
 
             opened_args: vec![],
             paste_needs_typed_request: false,
+            busy_below_is_output: false,
             install_url: None,
             install_on_linux: None,
             signed_in_on_linux: None,
@@ -736,6 +762,35 @@ mod tests {
     /// its record saying a turn had begun and not ended. Below the hook,
     /// because the hook is the CLI speaking the instant it happens; above the
     /// title and the screen, because they are what got it wrong
+    /// A dialog is the last thing drawn: a question's words with the CLI's
+    /// own "at work" mark on a later line below them are output it is
+    /// working through, not a person being asked (2026-12-02, told 33 times
+    /// in as many seconds). The mark above a dialog is no such thing, and
+    /// the CLI's hook still says when it asks
+    #[test]
+    fn words_like_a_question_above_the_work_going_on_are_not_one() {
+        let printed = "● Bash(cargo test)\n  ⎿  Do you want to proceed? (y/n)\n     Allow network access?\n\n✽ Running… (12s · esc to interrupt)\n> ";
+        let mut d = Detector::new(crate::profile::load_for_command("claude"));
+        assert_eq!(d.tick(printed, 0, 0), TabState::Busy, "output read as a dialog");
+        assert_eq!(d.question_matched(), None);
+        // The mark above a dialog: a person is being asked
+        let asking = "✽ Running… (12s · esc to interrupt)\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No";
+        assert_eq!(d.tick(asking, 0, 0), TabState::Question, "a dialog under the mark was missed");
+        // Its hook still says it asks, whatever the screen holds
+        let mut d = Detector::new(crate::profile::load_for_command("claude"));
+        d.hook_says(TabState::Question, 1);
+        assert_eq!(d.tick(printed, 10_000, 0), TabState::Question, "the hook's word was not taken");
+        // Codex's own dialog with its mark left above it is still a question
+        let mut d = Detector::new(crate::profile::load_for_command("codex"));
+        let codex = "• Working (5s • esc to interrupt)\n\nWould you like to run the following command?\n\n  $ cargo test\n\n› 1. Yes, proceed\n  2. No";
+        assert_eq!(d.tick(codex, 0, 0), TabState::Question);
+        // Gemini writes a busy word of its under its dialog, and no hook of
+        // its says it asks: a dialog for it whatever is below
+        let mut d = Detector::new(crate::profile::load_for_command("gemini"));
+        let gemini = "│ Allow execution of: 'cargo test'?\n│ ● 1. Yes, allow once\n│   2. No\n\n⠏ Waiting for user confirmation...";
+        assert_eq!(d.tick(gemini, 0, 0), TabState::Question, "Gemini's dialog was taken for output");
+    }
+
     #[test]
     fn a_turn_the_record_says_is_going_on_is_work_whatever_the_screen_shows() {
         let mut d = Detector::new(claude_like());

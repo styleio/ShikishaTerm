@@ -854,7 +854,12 @@ which one to use.
 one line that says what happened (`[shikisha] DONE`, `STILL WORKING`, `WAITING`, …). From
 here they wait a little under two minutes unless given a `timeout_ms` of their own, because
 an AI's shell gives up on a command at about that point; when the other tab is not done by
-then, it says so, and the reply is typed into the asking tab when it comes. What any other
+then, it says so, and the reply is typed into the asking tab when it comes. An AI that
+answers and then goes on by itself -- woken by a command it left running, with nobody
+speaking to it -- has what it says then put in the asking tab's inbox too, for up to two
+hours. A tab waiting on a person is told once, not again each time its screen redraws, and
+words like a question in output scrolling above the CLI's own "at work" mark are not taken
+for one. What any other
 command answers is printed as it is: a text as text, anything else as JSON. `shikisha
 skill` prints the skill that explains this to an AI.
 

@@ -1538,12 +1538,13 @@ fn line_hook(v: &serde_json::Value) {
     // Which conversation ended: one an AI ran inside the tab ends with the
     // tab's surroundings too, and its answer is not the tab's line
     let from: serde_json::Value = shikisha_core::agenthook::conversation_of(v).map_or(serde_json::Value::Null, Into::into);
+    let list = shikisha_core::agenthook::list_for_reply(v);
     // Asked on a thread and waited for a little less than the CLI waits for
     // this hook (10 s): an app that stopped answering must still leave the
     // hook time to say "go on" itself
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = api::ApiClient::from_env().and_then(|mut c| c.call("confer_stop", vec![said.into(), from]));
+        let answer = api::ApiClient::from_env().and_then(|mut c| c.call("confer_stop", vec![said.into(), from, list]));
         let _ = tx.send(answer);
     });
     let answer = match rx.recv_timeout(std::time::Duration::from_secs(8)) {
