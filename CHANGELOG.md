@@ -19,6 +19,11 @@ once it reaches its first tagged release.
   tab elsewhere. Claude Code works through connections that speak the
   Anthropic-compatible API; OpenCode through any. A model's own name may hold
   a slash, such as `preview/GLM-5.3-Flash`.
+- **A guide to security scans with an AI tab.** `docs/SECURITY-SCANS.md`
+  gives prompts to paste for two ways round: the AI runs Semgrep and ZAP
+  itself, or it judges results a CI job left behind -- each finding read
+  against the code and set down as real or not, with its file and line --
+  and how to work through small and large code bases.
 - **Anthropic-compatible and Responses connections.** An AI provider can now
   speak Anthropic's Messages API or OpenAI's Responses API as well as Chat
   Completions, for model tabs, `ai_text` and the rest. **Try the connection**

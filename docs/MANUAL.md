@@ -524,6 +524,27 @@ folder is kept in this PC's own data folder, which nothing syncs, so each PC sig
 refused while a tab still runs as the account. Accounts are for tabs on this PC: a tab on a server or a
 MicroVM runs as that machine's CLI is signed in.
 
+### Claude Code or OpenCode on a model of your choice
+
+Claude Code and OpenCode can work through a model service other than the one they are signed
+in to: a company gateway, a cloud service that serves open models, or a server of your own.
+
+1. Under **Settings → AI agents → AI providers**, add the service: its address, its key and the
+   model's name. **Try the connection** asks the service over each API it might speak and says
+   which answered; it fills in the **API** and, when the service says, the **Conversation
+   length**. Save.
+2. In an AI tab's settings, choose it as the tab's **Connection**.
+
+The tab starts the CLI with that service's address, key and model, with no sign-in and no
+variables to type. What the CLI's own settings name -- another address in Claude Code's
+settings, another provider for an OpenCode agent -- does not take the tab elsewhere, and the
+key is never written into a file or onto a command line. Claude Code works through a
+connection whose API is **Anthropic-compatible**; OpenCode through any of the three. A
+connection is for tabs on this PC: the key is not sent to a server.
+
+To have such a tab run security scanners and judge what they find, see
+[Security scans with an AI tab](SECURITY-SCANS.md).
+
 ### Tokens and cost
 
 **Settings → Tokens and cost** adds up the tokens Claude Code and Codex used on this PC, read from
