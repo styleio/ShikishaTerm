@@ -45,6 +45,10 @@ pub struct ModelConn {
     /// The most choices one question to a service that decides may list
     /// (see [`crate::config::ProviderSpec::max_choices`])
     pub max_choices: usize,
+    /// The headers whose value came out of the secret store (`@name`), by
+    /// name: kept with the connection they were read into, so that what is
+    /// done with a secret is decided from the same reading as the value
+    pub secret_headers: Vec<String>,
 }
 
 /// Who answers a question asked from automation (`ai_choose`, `ai_text`)
@@ -175,6 +179,7 @@ pub fn run() -> Result<()> {
         speaks: crate::config::SPEAKS_CHAT.to_string(),
         api,
         max_choices: crate::config::DEFAULT_MAX_CHOICES,
+        secret_headers: Vec::new(),
     };
     let mut messages = Vec::new();
     if let Some(s) = system.filter(|s| !s.trim().is_empty()) {
@@ -417,6 +422,7 @@ pub fn probe(spec: &crate::config::ProviderSpec, look: &dyn Fn(&str) -> Option<S
             speaks: crate::config::SPEAKS_CHAT.to_string(),
             api: p.api,
             max_choices: p.max_choices,
+            secret_headers: p.secret_headers,
         })
     };
     let ask = [json!({"role": "user", "content": "Reply with the single word OK."})];
@@ -1125,6 +1131,7 @@ pub fn conn_in(
         speaks: conn.speaks,
         api: conn.api,
         max_choices: conn.max_choices,
+        secret_headers: conn.secret_headers,
     })
 }
 
@@ -1343,6 +1350,7 @@ mod tests {
             },
             api: crate::config::api_named(Some(&var("SHIKISHA_PROBE_API"))).to_string(),
             max_choices: crate::config::DEFAULT_MAX_CHOICES,
+            secret_headers: Vec::new(),
         };
         // A page with one empty box and one button, and a goal that can only
         // be met by typing first. Small enough to read, and the right answer
@@ -1424,6 +1432,7 @@ mod tests {
             timeout: None,
             speaks: crate::config::SPEAKS_CHAT.to_string(),
             max_choices: crate::config::DEFAULT_MAX_CHOICES,
+            secret_headers: Vec::new(),
         };
         let work: HashMap<_, _> = [("claude".to_string(), conn("https://work.example/v1"))].into();
         let mine: HashMap<_, _> = [("mine".to_string(), conn("http://localhost:11434/v1"))].into();
@@ -1486,6 +1495,7 @@ mod tests {
                 speaks: p.speaks,
                 api: p.api,
                 max_choices: p.max_choices,
+                secret_headers: p.secret_headers,
             };
             let turn = |m: Vec<serde_json::Value>, shape: Option<&serde_json::Value>| {
                 let t = std::time::Instant::now();

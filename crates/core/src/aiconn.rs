@@ -174,10 +174,7 @@ pub fn pointed(argv: &[String], connection: &str, existing: &dyn Fn(&str) -> Opt
     match crate::accounts::program_of(argv).as_str() {
         "claude" => {
             check_claude(argv, &conn)?;
-            let kept = crate::config::looked(|c| c.providers.get(&conn.provider).map(|p| p.headers.clone()))
-                .flatten()
-                .unwrap_or_default();
-            if let Some(name) = secret_header(&kept) {
+            if let Some(name) = secret_header(&conn, &rest) {
                 return Err(crate::i18n::tp("err.aiconn.secret_header", &[("name", &conn.provider), ("header", &name)]));
             }
             let file = crate::config::state_dir().join("connections").join(format!("{}.json", file_safe(tab)));
@@ -206,17 +203,17 @@ fn check_claude(argv: &[String], conn: &ModelConn) -> Result<(), String> {
     Ok(())
 }
 
-/// A header of the connection's, other than its key, that the secret store
-/// holds (`@name`): Claude Code reads headers from its settings file only,
-/// and what the store keeps is not written out to one
-fn secret_header(headers: &std::collections::HashMap<String, String>) -> Option<String> {
-    headers
-        .iter()
-        .find(|(k, v)| {
-            let key = (k.eq_ignore_ascii_case("authorization") && v.starts_with("Bearer ")) || k.eq_ignore_ascii_case("x-api-key");
-            !key && v.trim().starts_with('@')
-        })
-        .map(|(k, _)| k.clone())
+/// A header the connection sends besides its key (`rest`, from
+/// [`key_and_rest`]) whose value came out of the secret store: Claude Code
+/// reads headers from its settings file only, and what the store keeps is
+/// not written out to one. Both come from the same reading of the
+/// connection, so the key -- whichever way it was written -- is never
+/// mistaken for one
+fn secret_header(conn: &ModelConn, rest: &[(String, String)]) -> Option<String> {
+    rest.iter()
+        .map(|(k, _)| k)
+        .find(|k| conn.secret_headers.iter().any(|s| s.eq_ignore_ascii_case(k)))
+        .cloned()
 }
 
 /// How a connection's key is sent
@@ -397,6 +394,7 @@ mod tests {
             speaks: crate::config::SPEAKS_CHAT.into(),
             api: api.into(),
             max_choices: crate::config::DEFAULT_MAX_CHOICES,
+            secret_headers: Vec::new(),
         }
     }
 
@@ -511,10 +509,18 @@ mod tests {
     /// the key itself, held there too, is never written at all
     #[test]
     fn a_secret_header_is_found() {
-        let h = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::HashMap<_, _>>();
-        assert_eq!(secret_header(&h(&[("X-Gateway-Token", "@gateway_token")])).as_deref(), Some("X-Gateway-Token"));
-        assert_eq!(secret_header(&h(&[("Authorization", "@basic")])).as_deref(), Some("Authorization"));
-        assert_eq!(secret_header(&h(&[("Authorization", "Bearer @k"), ("x-api-key", "@k"), ("X-Team", "red")])), None);
+        let with = |headers: &[(&str, &str)], secret: &[&str]| {
+            let mut c = conn("messages", headers);
+            c.secret_headers = secret.iter().map(|s| s.to_string()).collect();
+            let (_, _, rest) = key_and_rest(&c).unwrap();
+            secret_header(&c, &rest)
+        };
+        assert_eq!(with(&[("X-Gateway-Token", "resolved")], &["X-Gateway-Token"]).as_deref(), Some("X-Gateway-Token"));
+        // A whole Authorization from the store is the key when it is a bearer
+        // token, and a header like any other when it is not
+        assert_eq!(with(&[("Authorization", "Bearer resolved")], &["Authorization"]), None);
+        assert_eq!(with(&[("Authorization", "Basic resolved")], &["Authorization"]).as_deref(), Some("Authorization"));
+        assert_eq!(with(&[("x-api-key", "resolved"), ("X-Team", "red")], &["x-api-key"]), None);
         // With no key, OpenCode's SDK is given a word rather than left to find one
         let doc = opencode_config(&conn("messages", &[]), None, None).unwrap();
         assert_eq!(doc["provider"]["shikisha-svc"]["options"]["apiKey"], NO_KEY);

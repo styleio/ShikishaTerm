@@ -4109,6 +4109,14 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
         if watcher.changed()
             && let Some(newcfg) = config::load() {
                 crate::accounts::set_known(&newcfg.ai_accounts);
+                // The connections, before any tab is started from the new
+                // settings: a tab that works through one (crate::aiconn) is
+                // given what these say, not what the last reading said. The
+                // tabs already running are handed theirs further down
+                {
+                    let tokens = newcfg.resolve_tokens(password.as_deref());
+                    bridge::use_connections(config::app_providers(&newcfg, &|k| tokens.get(k).cloned()));
+                }
                 // What each held terminal does while the app is away follows the
                 // machine's setting as it is now (far-keep plan §4.3)
                 for t in tabs.iter().chain(desk_tabs.iter().flatten()) {

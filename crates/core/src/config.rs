@@ -1664,6 +1664,9 @@ pub struct ProviderConn {
     /// The most choices one question to it may list (see
     /// [`ProviderSpec::max_choices`])
     pub max_choices: usize,
+    /// The headers whose value came out of the secret store (`@name`), by
+    /// name. A key given as `api_key` is not among them: it is the key
+    pub secret_headers: Vec<String>,
 }
 
 /// The most choices a service that decides takes in one question, when its
@@ -3841,10 +3844,15 @@ pub fn provider_conn(p: &ProviderSpec, look: &dyn Fn(&str) -> Option<String>) ->
     }
     let api = api_named(p.api.as_deref());
     let mut headers = std::collections::HashMap::new();
+    let mut secret_headers = Vec::new();
     if !p.headers.is_empty() {
         for (k, v) in &p.headers {
+            if v.starts_with('@') {
+                secret_headers.push(k.clone());
+            }
             headers.insert(k.clone(), deref_secret(v, look));
         }
+        secret_headers.sort();
     } else if let Some(key) = p.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let key = deref_secret(key, look);
         // The Messages API takes its key in `x-api-key`: Anthropic's own
@@ -3870,6 +3878,7 @@ pub fn provider_conn(p: &ProviderSpec, look: &dyn Fn(&str) -> Option<String>) ->
         // Fewer than two is no question at all; a limit that low is read as
         // a mistake in the file and the usual one is used
         max_choices: p.max_choices.filter(|n| *n >= 2).unwrap_or(DEFAULT_MAX_CHOICES),
+        secret_headers,
     })
 }
 

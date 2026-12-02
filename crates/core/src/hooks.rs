@@ -7159,6 +7159,7 @@ mod tests {
                 timeout: Some(Duration::from_secs(20)),
                 speaks: crate::config::SPEAKS_CHAT.to_string(),
                 max_choices: crate::config::DEFAULT_MAX_CHOICES,
+                secret_headers: Vec::new(),
             },
         )]));
         let mut e = HookEngine::new().unwrap();
