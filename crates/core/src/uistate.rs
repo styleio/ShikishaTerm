@@ -1288,10 +1288,12 @@ impl UsageState {
     /// `who` is the AI's name as the hover says it: "Claude", "Codex"
     ///
     /// A model's own allowance ("Fable 7d") is in the hover always, and on
-    /// the row only from the point its bar turns amber: the row has room for
-    /// the subscription's windows and a warning, not for every model's count.
-    /// An AI whose allowances are all per model (Gemini's) shows them anyway:
-    /// there is nothing else to show
+    /// the row once any of it is used: it runs out on its own and sooner, and
+    /// a person choosing which model to work with reads it before it is
+    /// nearly spent. A model nothing was spent on (Codex lists ones the
+    /// person may never use) leaves the row to those that count. An AI whose
+    /// allowances are all per model (Gemini's) shows them anyway: there is
+    /// nothing else to show
     pub fn of(who: &str, l: &crate::limits::Limits, now: i64) -> Self {
         let has_whole = l.wins.iter().any(|a| a.only.is_none());
         let all: Vec<(bool, UsageWindow)> = l
@@ -1319,7 +1321,7 @@ impl UsageState {
                     resets: a.window.resets_at.filter(|_| !reset).map(|at| until(at - now)),
                     reset,
                 };
-                (a.only.is_none() || !has_whole || (!reset && a.window.pct >= USAGE_NEARLY_SPENT), w)
+                (a.only.is_none() || !has_whole || (!reset && a.window.pct > 0), w)
             })
             .collect();
         let say = |w: &UsageWindow| match &w.resets {
@@ -1340,9 +1342,6 @@ impl UsageState {
     }
 }
 
-/// Where a window's bar turns amber (STYLEGUIDE: 80%), and so where a
-/// model's own allowance earns a place on the row
-const USAGE_NEARLY_SPENT: u32 = 80;
 
 /// A span of seconds as a person reads it: days and hours, or hours and
 /// minutes, and never a zero in front ("9m", not "0h 9m" -- the zero is a
@@ -3311,18 +3310,20 @@ mod tests {
         assert_eq!(UsageState::of("Claude", &l, 0).wins[0].resets, None);
     }
 
-    /// A model's own allowance is always in the hover, and on the row only
-    /// once its bar would be amber.
+    /// A model's own allowance is always in the hover, and on the row once
+    /// any of it is used, with plenty left of it too
     #[test]
-    fn a_model_s_own_allowance_reaches_the_row_only_when_nearly_spent() {
+    fn a_model_s_own_allowance_is_on_the_row_once_it_is_used() {
         use crate::limits::{Allowance, Limits, Span, Window};
         let fable = |pct| Allowance { span: Some(Span::Days7), only: Some("Fable".into()), window: Window { pct, resets_at: None } };
         let week = Allowance { span: Some(Span::Days7), only: None, window: Window { pct: 30, resets_at: None } };
-        let quiet = UsageState::of("Claude", &Limits { wins: vec![week.clone(), fable(40)], as_of: None, taken: None, from_record: false }, 0);
-        assert_eq!(quiet.wins.len(), 1, "a model's allowance with plenty left took room on the row");
-        assert!(quiet.title.contains("Fable 7d"), "{}", quiet.title);
-        let near = UsageState::of("Claude", &Limits { wins: vec![week, fable(USAGE_NEARLY_SPENT)], as_of: None, taken: None, from_record: false }, 0);
-        assert_eq!(near.wins.last().map(|w| w.name.as_str()), Some("Fable 7d"));
+        for pct in [1, 40, 80, 100] {
+            let s = UsageState::of("Claude", &Limits { wins: vec![week.clone(), fable(pct)], as_of: None, taken: None, from_record: false }, 0);
+            assert_eq!(s.wins.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["7d", "Fable 7d"], "at {pct}%");
+        }
+        let untouched = UsageState::of("Claude", &Limits { wins: vec![week.clone(), fable(0)], as_of: None, taken: None, from_record: false }, 0);
+        assert_eq!(untouched.wins.len(), 1, "a model nothing was spent on took room on the row");
+        assert!(untouched.title.contains("Fable 7d"), "{}", untouched.title);
         // A window of no known length is named by its model alone
         let gemini = Allowance { span: None, only: Some("gemini-2.5-pro".into()), window: Window { pct: 10, resets_at: None } };
         assert_eq!(UsageState::of("Gemini", &Limits { wins: vec![gemini], as_of: None, taken: None, from_record: false }, 0).wins[0].name, "gemini-2.5-pro");

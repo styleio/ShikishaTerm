@@ -61,6 +61,11 @@ once it reaches its first tagged release.
   there.
 
 ### Fixed
+- **A model's own allowance is on the usage row once any of it is used.**
+  Claude's week for Fable alone runs out before the subscription's, and it
+  reached the row only at 80% -- too late to choose another model in time.
+  It is there from the first use now; a model nothing was spent on (Codex
+  lists ones a person may never use) stays in the hover.
 - **What an AI asked says after it is woken by its own work reaches the AI
   that asked.** A Claude Code tab asked to build something put its test
   suite in the background, ended its turn with "waiting for the results",
