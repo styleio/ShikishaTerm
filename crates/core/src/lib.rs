@@ -9,6 +9,7 @@
 pub mod ace;
 pub mod addproject;
 pub mod accounts;
+pub mod aiconn;
 pub mod agenthook;
 pub mod aitrust;
 pub mod api;

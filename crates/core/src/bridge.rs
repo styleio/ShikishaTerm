@@ -1,5 +1,7 @@
-//! model bridge: hits an OpenAI-compatible `/chat/completions` endpoint to
-//! get response text.
+//! model bridge: hits a model's API to get response text -- OpenAI's Chat
+//! Completions (`/chat/completions`, the usual one), Anthropic's Messages
+//! (`/messages`) or OpenAI's Responses (`/responses`), whichever the
+//! connection is set to speak.
 //!
 //! DeepSeek (cloud), Ollama (local Qwen/DeepSeek), OpenRouter, etc. all go
 //! through the same path — **just swap base_url and model**. SHIKISHA's own
@@ -37,6 +39,9 @@ pub struct ModelConn {
     /// Which protocol the far end answers: `"chat"` or `"choice"`
     /// (see [`crate::config::ProviderSpec::speaks`])
     pub speaks: String,
+    /// Which API a conversation is held over (see
+    /// [`crate::config::ProviderSpec::api`])
+    pub api: String,
     /// The most choices one question to a service that decides may list
     /// (see [`crate::config::ProviderSpec::max_choices`])
     pub max_choices: usize,
@@ -158,9 +163,25 @@ pub fn run() -> Result<()> {
         0 => None,
         secs => Some(std::time::Duration::from_secs(secs)),
     };
+    let api = crate::config::api_named(std::env::var("SHIKISHA_BRIDGE_API").ok().as_deref()).to_string();
     let mut prompt = String::new();
     std::io::stdin().read_to_string(&mut prompt)?;
-    let out = complete(&url, &model, &headers, timeout, system.as_deref(), prompt.trim())?;
+    let conn = ModelConn {
+        provider: String::new(),
+        url,
+        model,
+        headers,
+        timeout,
+        speaks: crate::config::SPEAKS_CHAT.to_string(),
+        api,
+        max_choices: crate::config::DEFAULT_MAX_CHOICES,
+    };
+    let mut messages = Vec::new();
+    if let Some(s) = system.filter(|s| !s.trim().is_empty()) {
+        messages.push(serde_json::json!({"role": "system", "content": s}));
+    }
+    messages.push(serde_json::json!({"role": "user", "content": prompt.trim()}));
+    let out = talk(&conn, &messages, None)?;
     print!("{out}");
     Ok(())
 }
@@ -228,22 +249,267 @@ fn why_it_failed(e: &ureq::Error, endpoint: &str, timeout: Option<std::time::Dur
     }
 }
 
-/// Hit an OpenAI-compatible `/chat/completions` once and return the response
-/// body.
-pub fn complete(
-    base_url: &str,
-    model: &str,
-    headers: &HashMap<String, String>,
-    timeout: Option<std::time::Duration>,
-    system: Option<&str>,
-    user: &str,
-) -> Result<String> {
-    let mut messages = Vec::new();
-    if let Some(s) = system.filter(|s| !s.trim().is_empty()) {
-        messages.push(serde_json::json!({"role": "system", "content": s}));
+/// One turn of a conversation with the model a connection names, over the
+/// API the connection speaks. `messages` is the whole conversation in Chat
+/// Completions' shape -- `{"role": "system" | "user" | "assistant", "content":
+/// text}`, system first -- whatever goes out on the wire: the bridge keeps no
+/// state, so every turn replays it. `shape`, a JSON Schema, asks for an
+/// answer of that shape. What comes back is the answer's text, without what
+/// the model thought on the way to it
+pub fn talk(conn: &ModelConn, messages: &[serde_json::Value], shape: Option<&serde_json::Value>) -> Result<String> {
+    match crate::config::api_named(Some(&conn.api)) {
+        crate::config::API_MESSAGES => messages_api(conn, messages, shape),
+        crate::config::API_RESPONSES => responses_api(conn, messages, shape),
+        _ => complete_shaped(&conn.url, &conn.model, &conn.headers, conn.timeout, messages, shape),
     }
-    messages.push(serde_json::json!({"role": "user", "content": user}));
-    complete_messages(base_url, model, headers, timeout, &messages)
+}
+
+/// Send `body` to `endpoint` with these headers, and read the answer: the
+/// JSON it sent, or its refusal in its own words
+fn post(
+    conn: &ModelConn,
+    endpoint: &str,
+    headers: &HashMap<String, String>,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    let agent = agent_for(conn.timeout, endpoint);
+    let mut req = agent.post(endpoint);
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let resp = req.send_json(body).map_err(|e| anyhow!(why_it_failed(&e, endpoint, conn.timeout)))?;
+    answer_of(resp, endpoint)
+}
+
+/// How long an answer over the Messages API may be, in tokens. The API
+/// will not go on without a number; this one is room for a long report and
+/// for the thinking a reasoning model does before it. A model that takes
+/// less says so, and is asked again with [`MESSAGES_FALLBACK_TOKENS`]
+const MESSAGES_MAX_TOKENS: u64 = 32_000;
+const MESSAGES_FALLBACK_TOKENS: u64 = 8_192;
+
+/// The version of the Messages API the requests are written to. Anthropic's
+/// service refuses a request that does not name one
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// A turn over Anthropic's Messages API (`POST {base}/messages`)
+fn messages_api(conn: &ModelConn, messages: &[serde_json::Value], shape: Option<&serde_json::Value>) -> Result<String> {
+    use serde_json::{json, Value};
+    let endpoint = api_endpoint(&conn.url, "/messages");
+    let mut system: Vec<String> = messages
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        .filter_map(|m| m.get("content").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    if let Some(schema) = shape {
+        // The Messages API has no field for an answer's shape that every
+        // service speaking it reads, so the shape is asked for in words and
+        // the JSON is read out of the answer
+        system.push(shaped_in_words(schema));
+    }
+    let turns: Vec<Value> = messages
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) != Some("system"))
+        .cloned()
+        .collect();
+    let mut headers = conn.headers.clone();
+    if !headers.keys().any(|k| k.eq_ignore_ascii_case("anthropic-version")) {
+        headers.insert("anthropic-version".into(), ANTHROPIC_VERSION.into());
+    }
+    let mut body = json!({ "model": conn.model, "max_tokens": MESSAGES_MAX_TOKENS, "messages": turns });
+    if !system.is_empty() {
+        body["system"] = json!(system.join("
+
+"));
+    }
+    let v = match post(conn, &endpoint, &headers, &body) {
+        Err(e) if e.to_string().contains("max_tokens") => {
+            body["max_tokens"] = json!(MESSAGES_FALLBACK_TOKENS);
+            post(conn, &endpoint, &headers, &body)?
+        }
+        other => other?,
+    };
+    let text: Vec<&str> = v
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    if text.is_empty() {
+        return Err(anyhow!(crate::i18n::tp("err.bridge.no_content", &[("v", &v.to_string())])));
+    }
+    let said = strip_think(&text.concat()).trim().to_string();
+    Ok(match shape {
+        Some(_) => json_in(&said).unwrap_or(said),
+        None => said,
+    })
+}
+
+/// A turn over OpenAI's Responses API (`POST {base}/responses`). Nothing is
+/// kept at the far end: the conversation is sent whole each turn, as it is
+/// over the other two, and `store` is off
+fn responses_api(conn: &ModelConn, messages: &[serde_json::Value], shape: Option<&serde_json::Value>) -> Result<String> {
+    use serde_json::{json, Value};
+    let endpoint = api_endpoint(&conn.url, "/responses");
+    let system: Vec<&str> = messages
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        .filter_map(|m| m.get("content").and_then(Value::as_str))
+        .collect();
+    let input: Vec<Value> = messages
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) != Some("system"))
+        .cloned()
+        .collect();
+    let mut body = json!({ "model": conn.model, "input": input, "store": false });
+    if !system.is_empty() {
+        body["instructions"] = json!(system.join("
+
+"));
+    }
+    if let Some(schema) = shape {
+        body["text"] = json!({ "format": { "type": "json_schema", "name": "answer", "strict": true, "schema": schema } });
+    }
+    let v = post(conn, &endpoint, &conn.headers, &body)?;
+    let text: String = match v.get("output_text").and_then(Value::as_str) {
+        Some(t) => t.to_string(),
+        None => v
+            .get("output")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.get("type").and_then(Value::as_str) == Some("message"))
+            .filter_map(|o| o.get("content").and_then(Value::as_array))
+            .flatten()
+            .filter(|c| c.get("type").and_then(Value::as_str) == Some("output_text"))
+            .filter_map(|c| c.get("text").and_then(Value::as_str))
+            .collect(),
+    };
+    if text.trim().is_empty() {
+        return Err(anyhow!(crate::i18n::tp("err.bridge.no_content", &[("v", &v.to_string())])));
+    }
+    Ok(strip_think(&text).trim().to_string())
+}
+
+/// A connection tried over each of the three APIs: one short question each,
+/// asked at the same time, and -- from a service that names it when asked
+/// for more than it holds -- how many tokens the model holds in one
+/// conversation. `{"apis": {api: {"ok", "ms", "said" | "error"}}, "context":
+/// n | null}`. What it finds is a proposal for the person's form; nothing
+/// here is written anywhere
+pub fn probe(spec: &crate::config::ProviderSpec, look: &dyn Fn(&str) -> Option<String>, model: &str) -> serde_json::Value {
+    use serde_json::json;
+    let conn_for = |api: &str| {
+        let mut s = spec.clone();
+        s.api = Some(api.to_string());
+        s.speaks = None;
+        crate::config::provider_conn(&s, look).map(|p| ModelConn {
+            provider: String::new(),
+            url: p.url,
+            model: model.to_string(),
+            headers: p.headers,
+            timeout: Some(std::time::Duration::from_secs(PROBE_WAIT_SEC)),
+            speaks: crate::config::SPEAKS_CHAT.to_string(),
+            api: p.api,
+            max_choices: p.max_choices,
+        })
+    };
+    let ask = [json!({"role": "user", "content": "Reply with the single word OK."})];
+    // Resolved before the questions go out: the key is looked up here, once
+    let conns: Vec<Option<ModelConn>> = crate::config::APIS.iter().map(|api| conn_for(api)).collect();
+    let usual = conns.first().cloned().flatten();
+    let (apis, context) = std::thread::scope(|s| {
+        let asked: Vec<_> = conns
+            .into_iter()
+            .map(|conn| {
+                let ask = &ask;
+                s.spawn(move || {
+                    let started = std::time::Instant::now();
+                    let said = match &conn {
+                        Some(c) => talk(c, ask, None),
+                        None => Err(anyhow!(crate::i18n::t("webui.err.empty_base_url"))),
+                    };
+                    let ms = started.elapsed().as_millis() as u64;
+                    match said {
+                        Ok(text) => json!({"ok": true, "ms": ms, "said": text.chars().take(80).collect::<String>()}),
+                        Err(e) => json!({"ok": false, "ms": ms, "error": e.to_string()}),
+                    }
+                })
+            })
+            .collect();
+        let context = s.spawn(move || usual.and_then(|c| context_said(&c)));
+        let apis: serde_json::Map<String, serde_json::Value> = crate::config::APIS
+            .iter()
+            .zip(asked)
+            .map(|(api, h)| (api.to_string(), h.join().unwrap_or_else(|_| json!({"ok": false}))))
+            .collect();
+        (apis, context.join().ok().flatten())
+    });
+    json!({ "apis": apis, "context": context })
+}
+
+/// How long each of a probe's questions may take, in seconds: a model that
+/// is loaded answers "OK" in a few, and one that is not is still to be told
+/// apart from one that never will
+const PROBE_WAIT_SEC: u64 = 60;
+
+/// How many tokens a model holds in one conversation, as the service says
+/// when asked for an answer longer than that: vLLM, which many services run
+/// on, names its `max_model_len`; others say "maximum context length is
+/// N". `None` from a service that says neither -- the length is then the
+/// person's to write
+fn context_said(conn: &ModelConn) -> Option<u64> {
+    let endpoint = chat_endpoint(&conn.url);
+    let body = serde_json::json!({
+        "model": conn.model,
+        "messages": [{"role": "user", "content": "OK"}],
+        "max_tokens": 4_000_000_000u64,
+        "stream": false,
+    });
+    let said = match post(conn, &endpoint, &conn.headers, &body) {
+        Ok(_) => return None,
+        Err(e) => e.to_string(),
+    };
+    context_in(&said)
+}
+
+/// The length named in a refusal (see [`context_said`])
+fn context_in(said: &str) -> Option<u64> {
+    ["max_model_len=", "max_model_len is ", "maximum context length is "].iter().find_map(|mark| {
+        let at = said.find(mark)? + mark.len();
+        let digits: String = said[at..].chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok().filter(|n| *n >= 1024)
+    })
+}
+
+/// A shape asked for in words, for an API with no field for one
+fn shaped_in_words(schema: &serde_json::Value) -> String {
+    format!(
+        "Answer with only one JSON value that matches this JSON Schema, with nothing before or after it and no code fence:
+{schema}"
+    )
+}
+
+/// The JSON in an answer that was asked for it in words: the whole answer
+/// when it is JSON, else the first object or list in it that reads as one
+/// (past a "Here it is:" or a code fence). `None` when there is none
+fn json_in(said: &str) -> Option<String> {
+    let t = said.trim();
+    if serde_json::from_str::<serde_json::Value>(t).is_ok() {
+        return Some(t.to_string());
+    }
+    t.char_indices().filter(|(_, c)| *c == '{' || *c == '[').find_map(|(at, _)| {
+        let mut read = serde_json::Deserializer::from_str(&t[at..]).into_iter::<serde_json::Value>();
+        match read.next() {
+            Some(Ok(_)) => Some(t[at..at + read.byte_offset()].to_string()),
+            _ => None,
+        }
+    })
 }
 
 /// The agents, kept alive between calls, one per wait-length.
@@ -355,6 +621,13 @@ pub fn list_models(base_url: &str, headers: &HashMap<String, String>) -> Result<
     let mut req = agent.get(&endpoint);
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
+    }
+    // A key in `x-api-key` is one for the Messages API, whose listing too
+    // wants the version named
+    if headers.keys().any(|k| k.eq_ignore_ascii_case("x-api-key"))
+        && !headers.keys().any(|k| k.eq_ignore_ascii_case("anthropic-version"))
+    {
+        req = req.header("anthropic-version", ANTHROPIC_VERSION);
     }
     let mut resp = req.call().map_err(|e| {
         anyhow!(crate::i18n::tp(
@@ -604,7 +877,7 @@ pub fn text(
                 messages.push(serde_json::json!({ "role": "system", "content": s }));
             }
             messages.push(serde_json::json!({ "role": "user", "content": prompt }));
-            complete_shaped(&conn.url, &conn.model, &conn.headers, conn.timeout, &messages, shape)
+            talk(conn, &messages, shape)
         }
         Answerer::Installed { ai, model } => {
             let schema = shape.map(serde_json::Value::to_string);
@@ -739,6 +1012,17 @@ fn validate_answers(
     Ok(())
 }
 
+/// Append an API's path (`/messages`, `/responses`) to a base URL, or use
+/// the URL as it is when it already ends there or carries a query (a full
+/// address, as Azure's are)
+fn api_endpoint(base: &str, path: &str) -> String {
+    let b = base.trim();
+    if b.trim_end_matches('/').ends_with(path) || b.contains('?') {
+        return b.trim_end_matches('/').to_string();
+    }
+    format!("{}{path}", b.trim_end_matches('/'))
+}
+
 fn chat_endpoint(base: &str) -> String {
     let b = base.trim();
     if b.contains("/chat/completions") || b.contains('?') {
@@ -839,6 +1123,7 @@ pub fn conn_in(
         headers: conn.headers,
         timeout: conn.timeout,
         speaks: conn.speaks,
+        api: conn.api,
         max_choices: conn.max_choices,
     })
 }
@@ -1056,6 +1341,7 @@ mod tests {
                 "choice" => crate::config::SPEAKS_CHOICE.to_string(),
                 _ => crate::config::SPEAKS_CHAT.to_string(),
             },
+            api: crate::config::api_named(Some(&var("SHIKISHA_PROBE_API"))).to_string(),
             max_choices: crate::config::DEFAULT_MAX_CHOICES,
         };
         // A page with one empty box and one button, and a goal that can only
@@ -1133,6 +1419,7 @@ mod tests {
         let line = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let conn = |url: &str| crate::config::ProviderConn {
             url: url.to_string(),
+            api: crate::config::API_CHAT_COMPLETIONS.to_string(),
             headers: HashMap::new(),
             timeout: None,
             speaks: crate::config::SPEAKS_CHAT.to_string(),
@@ -1168,6 +1455,128 @@ mod tests {
         );
         let full = "https://x.openai.azure.com/openai/deployments/g/chat/completions?api-version=2024";
         assert_eq!(chat_endpoint(full), full);
+    }
+
+    /// The same conversation over each of the three APIs, at a service that
+    /// answers all three -- in words, with a shape, and as a second turn.
+    /// Not run by default: it needs the person's own endpoint and key.
+    ///
+    ///   SHIKISHA_PROBE_URL=https://.../v1 SHIKISHA_PROBE_KEY=... SHIKISHA_PROBE_MODEL=... \
+    ///   cargo test -p shikisha-core talking_for_real -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn talking_for_real() {
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        assert!(!var("SHIKISHA_PROBE_URL").is_empty(), "SHIKISHA_PROBE_URL is what this needs");
+        for api in crate::config::APIS {
+            let spec = crate::config::ProviderSpec {
+                base_url: var("SHIKISHA_PROBE_URL"),
+                api_key: Some(var("SHIKISHA_PROBE_KEY")),
+                api: Some(api.to_string()),
+                timeout_sec: Some(300),
+                ..Default::default()
+            };
+            let p = crate::config::provider_conn(&spec, &|_| None).expect("a connection");
+            let conn = ModelConn {
+                provider: "probe".into(),
+                url: p.url,
+                model: var("SHIKISHA_PROBE_MODEL"),
+                headers: p.headers,
+                timeout: p.timeout,
+                speaks: p.speaks,
+                api: p.api,
+                max_choices: p.max_choices,
+            };
+            let turn = |m: Vec<serde_json::Value>, shape: Option<&serde_json::Value>| {
+                let t = std::time::Instant::now();
+                let said = talk(&conn, &m, shape).unwrap_or_else(|e| panic!("{api}: {e:#}"));
+                eprintln!("{api} ({:.1}s): {said}", t.elapsed().as_secs_f32());
+                said
+            };
+            let said = turn(
+                vec![
+                    serde_json::json!({"role": "system", "content": "Answer in one word."}),
+                    serde_json::json!({"role": "user", "content": "What colour is a clear daytime sky?"}),
+                ],
+                None,
+            );
+            assert!(said.to_lowercase().contains("blue"), "{api}: {said}");
+            // A second turn: the conversation is replayed whole
+            let said = turn(
+                vec![
+                    serde_json::json!({"role": "user", "content": "Remember the word kiwi."}),
+                    serde_json::json!({"role": "assistant", "content": "I will remember kiwi."}),
+                    serde_json::json!({"role": "user", "content": "Which word did I ask you to remember? One word."}),
+                ],
+                None,
+            );
+            assert!(said.to_lowercase().contains("kiwi"), "{api}: {said}");
+            let shape = serde_json::json!({
+                "type": "object",
+                "properties": {"fruit": {"type": "string"}},
+                "required": ["fruit"],
+                "additionalProperties": false,
+            });
+            let said = turn(vec![serde_json::json!({"role": "user", "content": "Name one yellow fruit."})], Some(&shape));
+            let v: serde_json::Value = serde_json::from_str(&said).unwrap_or_else(|e| panic!("{api}: {e} in {said}"));
+            assert!(v.get("fruit").and_then(|f| f.as_str()).is_some_and(|f| !f.is_empty()), "{api}: {said}");
+        }
+    }
+
+    /// Each API's path is put after the base URL once, and an address that
+    /// already names it, or is whole with a query, is used as it is
+    #[test]
+    fn the_context_is_read_out_of_a_refusal() {
+        let vllm = "max_tokens=4000000000 cannot be greater than max_model_len=1048576. Please request fewer output tokens.";
+        assert_eq!(context_in(vllm), Some(1_048_576));
+        assert_eq!(context_in("This model's maximum context length is 131072 tokens."), Some(131_072));
+        assert_eq!(context_in("max_tokens must be at most 8192"), None);
+    }
+
+    #[test]
+    fn each_api_is_reached_under_its_own_path() {
+        assert_eq!(api_endpoint("https://api.example/v1", "/messages"), "https://api.example/v1/messages");
+        assert_eq!(api_endpoint("https://api.example/v1/", "/responses"), "https://api.example/v1/responses");
+        assert_eq!(api_endpoint("https://api.example/v1/messages/", "/messages"), "https://api.example/v1/messages");
+        assert_eq!(api_endpoint("https://x.azure/openai/responses?api-version=1", "/responses"), "https://x.azure/openai/responses?api-version=1");
+    }
+
+    /// An answer asked for its shape in words is read for the JSON in it
+    #[test]
+    fn the_json_is_read_out_of_an_answer_asked_in_words() {
+        assert_eq!(json_in(r#"{"a":1}"#).as_deref(), Some(r#"{"a":1}"#));
+        assert_eq!(
+            json_in("Sure! Here it is:\n```json\n{\"a\": [1, 2]}\n```").as_deref(),
+            Some(r#"{"a": [1, 2]}"#)
+        );
+        assert_eq!(json_in(r#"[note] then {"a":1}"#).as_deref(), Some(r#"{"a":1}"#), "a bracket that is no JSON is passed");
+        assert_eq!(json_in("no JSON here"), None);
+    }
+
+    /// The Messages API is handed its key in `x-api-key`; the other two as a
+    /// bearer token. Headers written by hand are sent as written
+    #[test]
+    fn the_key_goes_where_each_api_reads_it() {
+        let conn = |api: Option<&str>, headers: &[(&str, &str)]| {
+            let spec = crate::config::ProviderSpec {
+                base_url: "https://api.example/v1".into(),
+                api_key: Some("k:s".into()),
+                api: api.map(str::to_string),
+                headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                ..Default::default()
+            };
+            crate::config::provider_conn(&spec, &|_| None).unwrap()
+        };
+        let m = conn(Some("messages"), &[]);
+        assert_eq!((m.api.as_str(), m.headers.get("x-api-key").map(String::as_str)), ("messages", Some("k:s")));
+        assert!(!m.headers.contains_key("Authorization"));
+        for api in [None, Some("responses"), Some("chat_completions"), Some("something new")] {
+            let c = conn(api, &[]);
+            assert_eq!(c.headers.get("Authorization").map(String::as_str), Some("Bearer k:s"), "{api:?}");
+        }
+        assert_eq!(conn(Some("something new"), &[]).api, "chat_completions", "a name not known is the usual API");
+        let own = conn(Some("messages"), &[("Authorization", "Bearer mine")]);
+        assert_eq!((own.headers.len(), own.headers["Authorization"].as_str()), (1, "Bearer mine"));
     }
 
     #[test]

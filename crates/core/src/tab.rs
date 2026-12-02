@@ -88,6 +88,9 @@ pub struct TabOptions {
     /// Which account of its AI it runs as, by id (`crate::accounts`). None
     /// is the CLI as it is signed in on this PC
     pub ai_account: Option<String>,
+    /// The model connection its CLI works through, as `connection/model`
+    /// (`crate::aiconn`). None is the service the CLI is signed in to
+    pub connection: Option<String>,
     /// Whether this tab is starting clean although a conversation was written
     /// down for it. Decided where the launch is planned
     /// (`desk::carried_conversation`) and carried in here because it is a fact
@@ -322,6 +325,7 @@ impl Default for TabOptions {
             held: None,
             git: crate::config::GitUse::Unset,
             ai_account: None,
+            connection: None,
             lost: false,
         }
     }
@@ -5175,6 +5179,26 @@ impl Tab {
             }
             cmd.env(ready.var, ready.dir);
         }
+        // ...and which model connection its CLI works through, for a tab that
+        // names one (`crate::aiconn`): the service's address, its key and
+        // the model, in the variables that CLI reads. A variable already
+        // naming another service is taken out first. Only on this PC, as an
+        // account is: the key is this PC's, and is not sent to a server
+        if let Some(named) = opts.connection.as_deref() {
+            if !runs_here {
+                anyhow::bail!("{}", crate::i18n::t("err.aiconn.far"));
+            }
+            let program = crate::accounts::program_of(argv);
+            let existing = |k: &str| cmd.get_env(k).and_then(|v| v.to_str()).map(str::to_string);
+            let pointed = crate::aiconn::pointed(&program, named, &existing).map_err(anyhow::Error::msg)?;
+            for name in pointed.strip {
+                cmd.env_remove(name);
+            }
+            for (k, v) in pointed.set {
+                cmd.env(k, v);
+            }
+            crate::append_hook_log(&format!("tab \"{title}\" works through the connection {named}"));
+        }
         // Where it runs. A folder that is not there is NOT quietly swapped for
         // another one: the folder is the job, and a command that lands
         // somewhere else is doing a different job than the one it was given.
@@ -7195,7 +7219,7 @@ impl Tab {
                 }
                 msgs
             };
-            let answer = crate::bridge::complete_messages(&conn.url, &conn.model, &conn.headers, conn.timeout, &msgs);
+            let answer = crate::bridge::talk(&conn, &msgs, None);
             // Interrupted while the call was out: the turn is over already,
             // and this answer belongs to nobody
             if turn.load(Ordering::Relaxed) != this_turn {

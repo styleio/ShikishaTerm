@@ -4289,23 +4289,63 @@ fn handle(
                     None => v.to_string(),
                 }
             };
-            let mut headers = std::collections::HashMap::new();
-            if let Some(obj) = p.get("headers").and_then(|h| h.as_object()) {
-                for (k, v) in obj {
-                    if let Some(vs) = v.as_str() {
-                        headers.insert(k.clone(), deref(vs));
-                    }
-                }
-            }
-            if headers.is_empty() && !api_key.is_empty() {
-                headers.insert("Authorization".into(), format!("Bearer {}", deref(api_key)));
-            }
-            let resp = if base_url.is_empty() {
-                serde_json::json!({ "ok": false, "error": crate::i18n::t("webui.err.empty_base_url") })
-            } else {
-                match crate::bridge::list_models(base_url, &headers) {
+            // Resolved the way a saved connection is: the key goes where the
+            // API it speaks reads it
+            let spec = crate::config::ProviderSpec {
+                base_url: base_url.to_string(),
+                api_key: Some(api_key.to_string()).filter(|k| !k.is_empty()),
+                headers: p
+                    .get("headers")
+                    .and_then(|h| h.as_object())
+                    .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect())
+                    .unwrap_or_default(),
+                api: Some(s("api").to_string()).filter(|a| !a.is_empty()),
+                ..Default::default()
+            };
+            let look = |k: &str| Some(deref(&format!("@{k}")));
+            let resp = match crate::config::provider_conn(&spec, &look) {
+                None => serde_json::json!({ "ok": false, "error": crate::i18n::t("webui.err.empty_base_url") }),
+                Some(conn) => match crate::bridge::list_models(base_url, &conn.headers) {
                     Ok(models) => serde_json::json!({ "ok": true, "models": models }),
                     Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                },
+            };
+            req.respond(json_resp(resp))?;
+        }
+        // A connection tried before it is saved: one short question over each
+        // of the three APIs, and how long a conversation the model holds when
+        // the service says. What it finds is offered on the form, and saved
+        // only with it
+        ("POST", "/api/provider/probe") => {
+            let mut req = req;
+            let Some(body) = read_body(&mut req, MAX_BODY)? else {
+                req.respond(Response::from_string("payload too large").with_status_code(413))?;
+                return Ok(());
+            };
+            let p: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let s = |k| p.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let pw = password.lock().unwrap().clone();
+            let tokens = crate::config::load()
+                .map(|c| c.resolve_tokens(pw.as_deref()))
+                .unwrap_or_default();
+            let look = |k: &str| tokens.get(k).cloned();
+            let spec = crate::config::ProviderSpec {
+                base_url: s("base_url"),
+                api_key: Some(s("api_key")).filter(|k| !k.is_empty()),
+                headers: p
+                    .get("headers")
+                    .and_then(|h| h.as_object())
+                    .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect())
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            let resp = match (spec.base_url.is_empty(), s("model")) {
+                (true, _) => serde_json::json!({ "ok": false, "error": crate::i18n::t("webui.err.empty_base_url") }),
+                (_, m) if m.is_empty() => serde_json::json!({ "ok": false, "error": crate::i18n::t("err.probe.no_model") }),
+                (_, model) => {
+                    let mut found = crate::bridge::probe(&spec, &look, &model);
+                    found["ok"] = serde_json::json!(true);
+                    found
                 }
             };
             req.respond(json_resp(resp))?;
@@ -9917,6 +9957,38 @@ function drawAccounts(list, draw) {
   }
 }
 
+// The CLIs a tab can point at a model connection (crate::aiconn::CLIS)
+const CONNECTION_CLIS = ["claude", "opencode"];
+
+// The model connections an AI tab can work through, for its form: none (the
+// CLI with the service it is signed in to), then each conversation
+// connection with each model it is known to have, as connection/model
+function connectionSelect(t) {
+  const s = el("select", {});
+  s.append(el("option", {value:""}, T["settings.connection.none"]));
+  const seen = new Set();
+  const provs = appProviders();
+  for (const name of Object.keys(provs).sort()) {
+    const p = provs[name] || {};
+    if (p.speaks === "choice") continue;
+    for (const m of (p.models || [])) {
+      const v = name + "/" + m;
+      if (seen.has(v)) continue;
+      seen.add(v);
+      s.append(el("option", {value:v}, v));
+    }
+  }
+  if (t.connection && !seen.has(t.connection)) {
+    s.append(el("option", {value:t.connection}, fill(T["settings.connection.gone"], {name: t.connection})));
+  }
+  s.value = t.connection || "";
+  s.addEventListener("change", () => {
+    if (s.value) t.connection = s.value; else delete t.connection;
+    refreshSave();
+  });
+  return s;
+}
+
 // The accounts an AI tab of this CLI can run as, for its form: the CLI as
 // it is signed in, then each account of it
 function accountSelect(t, cmd, changed) {
@@ -11565,7 +11637,7 @@ function modelCandidates(getProv, onPick) {
     let r;
     try {
       r = await settingsFetch("/api/provider/models", {method:"POST",
-        json:{base_url: prov.base_url || "", api_key: prov.api_key || "", headers: prov.headers || {}}})
+        json:{base_url: prov.base_url || "", api_key: prov.api_key || "", headers: prov.headers || {}, api: prov.api || ""}})
         .then(x => x.json());
     } catch (e) { r = {ok:false, error:String(e)}; }
     chips.textContent = "";
@@ -11614,6 +11686,8 @@ const PROVIDER_PRESETS = [
    keys:"https://console.groq.com/keys"},
   {label:"Cerebras", name:"cerebras", speaks:"chat", url:"https://api.cerebras.ai/v1",
    keys:"https://cloud.cerebras.ai"},
+  {label:"さくらのAI Engine", name:"sakura", speaks:"chat", url:"https://api.ai.sakura.ad.jp/v1",
+   models:["preview/GLM-5.3-Flash"]},
   {label:"OpenRouter", name:"openrouter", speaks:"chat", url:"https://openrouter.ai/api/v1",
    keys:"https://openrouter.ai/keys"},
   {label:"Together AI", name:"together", speaks:"chat", url:"https://api.together.ai/v1",
@@ -11672,14 +11746,62 @@ function providerDialog(name, redraw, saved) {
   // somewhere is enough. A conversation service can be asked what it has
   const modelIn = el("input", {type:"text", class:"mono", style:"flex:1;min-width:0"});
   modelIn.value = (p.models || [])[0] || "";
+  // Which API a conversation is held over. Many services answer more than
+  // one under the same address; "Try it" says which
+  const apiIn = el("select");
+  for (const v of ["chat_completions", "messages", "responses"]) {
+    const o = el("option", {value:v}, T["settings.providers.api." + v]);
+    if ((p.api || "chat_completions") === v) o.selected = true;
+    apiIn.append(o);
+  }
+  // How long a conversation the model holds, for an AI's CLI pointed at
+  // this connection. Blank leaves the CLI to its own guess
+  const ctxIn = el("input", {type:"number", min:"1024", step:"1", class:"mono",
+    placeholder:"1048576",
+    value: (p.context_tokens === undefined || p.context_tokens === null) ? "" : String(p.context_tokens)});
   const cand = modelCandidates(() => ({base_url: urlIn.value.trim(),
-    api_key: keyIn.value.trim() || p.api_key || "", headers: p.headers || {}}),
+    api_key: keyIn.value.trim() || p.api_key || "", headers: p.headers || {}, api: apiIn.value}),
     id => { modelIn.value = id; cand.chips.textContent = ""; });
+  // Tried before it is saved: a short question over each API with the model
+  // above, and the length of a conversation when the service says it. What
+  // it finds is put in the fields as a proposal, and kept only by saving
+  const probeOut = el("div", {class:"hint"});
+  const probeBtn = el("button", {class:"quiet", type:"button", onclick: async () => {
+    probeBtn.disabled = true;
+    probeOut.textContent = T["settings.providers.probe.running"];
+    let r;
+    try {
+      r = await settingsFetch("/api/provider/probe", {method:"POST",
+        json:{base_url: urlIn.value.trim(), api_key: keyIn.value.trim() || p.api_key || "",
+              headers: p.headers || {}, model: modelIn.value.trim()}}).then(x => x.json());
+    } catch (e) { r = {ok:false, error:String(e)}; }
+    probeBtn.disabled = false;
+    probeOut.textContent = "";
+    if (!r || !r.ok) { probeOut.textContent = (r && r.error) || T["settings.providers.probe.failed"]; return; }
+    const works = [];
+    for (const api of ["chat_completions", "messages", "responses"]) {
+      const a = (r.apis || {})[api] || {};
+      if (a.ok) works.push(api);
+      probeOut.append(el("div", {class: a.ok ? "" : "warn"},
+        (a.ok ? "✓ " : "✕ ") + T["settings.providers.api." + api] + " — " +
+        (a.ok ? fill(T["settings.providers.probe.ok"], {ms: a.ms}) : (a.error || ""))));
+    }
+    if (works.length && !works.includes(apiIn.value)) apiIn.value = works[0];
+    if (r.context) {
+      if (ctxIn.value.trim() === "") ctxIn.value = String(r.context);
+      probeOut.append(el("div", {}, fill(T["settings.providers.probe.context"], {n: Number(r.context).toLocaleString()})));
+    }
+    if (!works.length) probeOut.append(el("div", {class:"warn"}, T["settings.providers.probe.none"]));
+    else probeOut.append(el("div", {}, T["settings.providers.probe.proposal"]));
+    recheck();
+  }}, T["settings.providers.probe"]);
   const modelHint = el("div", {class:"hint"});
   let choicesField = null;
+  let apiField = null, ctxField = null, probeField = null;
   const sayModel = () => {
     const choice = speaksIn.value === "choice";
     if (choicesField) choicesField.hidden = !choice;
+    for (const f of [apiField, ctxField, probeField]) if (f) f.hidden = choice;
     cand.btn.hidden = choice;
     if (choice) cand.chips.textContent = "";
     modelHint.textContent = T[choice ? "settings.providers.model_hint_choice" : "settings.providers.model_hint"];
@@ -11763,10 +11885,16 @@ function providerDialog(name, redraw, saved) {
     fieldFault(choicesIn, choicesWhy);
     if (choicesWhy && !first) first = {at: choicesIn, why: choicesWhy};
 
+    const x = ctxIn.value.trim();
+    const ctxWhy = speaksIn.value !== "choice" && x !== "" && !(/^\d+$/.test(x) && Number(x) >= 1024)
+      ? T["settings.providers.context_bad"] : null;
+    fieldFault(ctxIn, ctxWhy);
+    if (ctxWhy && !first) first = {at: ctxIn, why: ctxWhy};
+
     validation.set(first);
   }
   const sayWhy = () => validation.show(recheck);
-  for (const i of [nameIn, urlIn, waitIn, choicesIn]) i.addEventListener("input", recheck);
+  for (const i of [nameIn, urlIn, waitIn, choicesIn, ctxIn]) i.addEventListener("input", recheck);
   speaksIn.addEventListener("change", recheck);
 
   // The hint is words, or a line of its own that changes with the choices
@@ -11787,6 +11915,9 @@ function providerDialog(name, redraw, saved) {
       field(T["settings.providers.model_label"],
         el("div", {class:"row", style:"padding:0;flex-wrap:nowrap"}, modelIn, cand.btn),
         el("div", {}, modelHint, cand.chips)),
+      apiField = field(T["settings.providers.api_label"], apiIn, T["settings.providers.api_hint"]),
+      ctxField = field(T["settings.providers.context_label"], ctxIn, T["settings.providers.context_hint"]),
+      probeField = field(T["settings.providers.probe_label"], probeBtn, probeOut),
       field(T["settings.providers.wait_label"], waitIn, T["settings.providers.wait_hint"]),
       choicesField = field(T["settings.providers.choices_label"], choicesIn, T["settings.providers.choices_hint"]),
       // What this connection was agreed to receive: on the same screen as the
@@ -11832,6 +11963,10 @@ function providerDialog(name, redraw, saved) {
     if (speaksIn.value === "choice") it.speaks = "choice"; else delete it.speaks;
     const c = choicesIn.value.trim();
     if (speaksIn.value === "choice" && c !== "") it.max_choices = Math.floor(Number(c)); else delete it.max_choices;
+    // The usual API is left unwritten, as the usual kind is
+    if (speaksIn.value !== "choice" && apiIn.value !== "chat_completions") it.api = apiIn.value; else delete it.api;
+    const x = ctxIn.value.trim();
+    if (speaksIn.value !== "choice" && x !== "") it.context_tokens = Math.floor(Number(x)); else delete it.context_tokens;
     // The model it is used with comes first. The service's other model names
     // come along only while the address is still that service's: an address
     // changed by hand is somebody else's machine
@@ -17764,6 +17899,13 @@ function aiPanel(t, cmdInput, rebuild, real) {
           el("div", {class:"row"}, el("label", {}, ""), el("span", {class:"hint"},
             aiAccountsList().some(a => a.cli === head) ? T["settings.account.tab.hint"] : T["settings.account.tab.none"])));
       }
+      // Which model connection the CLI works through: one of the AI
+      // providers and a model of it, handed to Claude Code or OpenCode at its
+      // start. On this PC only, as an account is
+      if (CONNECTION_CLIS.includes(head) && !far) {
+        detail.append(el("div", {class:"row"}, el("label", {}, T["settings.connection.tab"]), connectionSelect(t)),
+          el("div", {class:"row"}, el("label", {}, ""), el("span", {class:"hint"}, T["settings.connection.tab.hint"])));
+      }
       const flag = cliFlagOf(head);
       if (!flag) return;
       const cb = el("input", {type:"checkbox"});
@@ -17814,6 +17956,8 @@ function aiPanel(t, cmdInput, rebuild, real) {
     else if (v.startsWith("prov:")) setCommand(t, cmdInput, "model " + v.slice(5) + "/");
     // An account of the AI it ran before is not one of this AI's
     if (t.ai_account && !aiAccountsList().some(a => a.id === t.ai_account && a.cli === headOf(t.command))) delete t.ai_account;
+    // A connection is for the CLIs that can be pointed at one
+    if (t.connection && !CONNECTION_CLIS.includes(headOf(t.command))) delete t.connection;
     drawDetail();
   });
 

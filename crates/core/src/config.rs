@@ -1429,6 +1429,19 @@ pub struct ProviderSpec {
     /// service's to change, and a raised limit means fewer rounds
     #[serde(default)]
     pub max_choices: Option<usize>,
+    /// Which API a conversation is held over: [`API_CHAT_COMPLETIONS`] (the
+    /// default, OpenAI's Chat Completions), [`API_MESSAGES`] (Anthropic's
+    /// Messages) or [`API_RESPONSES`] (OpenAI's Responses). Many services
+    /// answer more than one under the same base URL; this is the one the
+    /// app's own model tabs and `ai_text` use. Only for `speaks: "chat"`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
+    /// How many tokens the model this connection is used with holds in one
+    /// conversation, for an AI's CLI pointed at it ([`crate::aiconn`]): told
+    /// it, the CLI knows when to fold a long conversation up. Absent, the
+    /// CLI goes by what it assumes of a model it does not know
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
     /// Model names this connection is known to have, offered by the pickers
     /// that ask for `connection/model`. Filled when a connection is added
     /// from the list of known services; a decision endpoint has no model
@@ -1444,6 +1457,20 @@ pub const PROVIDER_TIMEOUT_DEFAULT_SEC: u64 = 180;
 /// The two kinds of endpoint a provider can be (see [`ProviderSpec::speaks`])
 pub const SPEAKS_CHAT: &str = "chat";
 pub const SPEAKS_CHOICE: &str = "choice";
+
+/// The APIs a conversation can be held over (see [`ProviderSpec::api`])
+pub const API_CHAT_COMPLETIONS: &str = "chat_completions";
+pub const API_MESSAGES: &str = "messages";
+pub const API_RESPONSES: &str = "responses";
+pub const APIS: [&str; 3] = [API_CHAT_COMPLETIONS, API_MESSAGES, API_RESPONSES];
+
+/// The API a connection's setting names. Absent, or a name this version does
+/// not know, is Chat Completions: what every connection spoke before there
+/// was a choice
+pub fn api_named(api: Option<&str>) -> &'static str {
+    let api = api.map(str::trim).unwrap_or_default();
+    APIS.iter().copied().find(|a| *a == api).unwrap_or(API_CHAT_COMPLETIONS)
+}
 
 /// What a person can agree to send an AI: what a page shows, and a picture
 /// of the screen. Each is agreed to per AI (see [`Config::agreed`]), and a
@@ -1627,6 +1654,8 @@ pub fn pages_gate_as(
 #[derive(Debug, Clone)]
 pub struct ProviderConn {
     pub url: String,
+    /// The API a conversation is held over (see [`ProviderSpec::api`])
+    pub api: String,
     pub headers: std::collections::HashMap<String, String>,
     /// `None` means wait as long as it takes (the person asked for 0).
     pub timeout: Option<std::time::Duration>,
@@ -3408,6 +3437,12 @@ pub struct TabConfig {
     /// `ai_accounts` it runs as, by id. Absent is the CLI as it is signed in
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_account: Option<String>,
+    /// For a Claude Code or OpenCode tab on this PC: the model connection it
+    /// works through, as `connection/model` -- one of the app's `providers`
+    /// and a model of it ([`crate::aiconn`]). Absent is the CLI with the
+    /// service it is signed in to
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
     /// Child tabs for display purposes (forwarding relationships are decided by Lua; this is display hierarchy only)
     #[serde(default)]
     pub children: Vec<TabConfig>,
@@ -3804,16 +3839,25 @@ pub fn provider_conn(p: &ProviderSpec, look: &dyn Fn(&str) -> Option<String>) ->
     if p.base_url.trim().is_empty() {
         return None;
     }
+    let api = api_named(p.api.as_deref());
     let mut headers = std::collections::HashMap::new();
     if !p.headers.is_empty() {
         for (k, v) in &p.headers {
             headers.insert(k.clone(), deref_secret(v, look));
         }
     } else if let Some(key) = p.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        headers.insert("Authorization".into(), format!("Bearer {}", deref_secret(key, look)));
+        let key = deref_secret(key, look);
+        // The Messages API takes its key in `x-api-key`: Anthropic's own
+        // service reads only that, and the services that copy the API take
+        // it there too
+        match api {
+            API_MESSAGES => headers.insert("x-api-key".into(), key),
+            _ => headers.insert("Authorization".into(), format!("Bearer {key}")),
+        };
     }
     Some(ProviderConn {
         url: p.base_url.trim().to_string(),
+        api: api.to_string(),
         speaks: match p.speaks.as_deref().map(str::trim) {
             Some(SPEAKS_CHOICE) => SPEAKS_CHOICE.to_string(),
             _ => SPEAKS_CHAT.to_string(),

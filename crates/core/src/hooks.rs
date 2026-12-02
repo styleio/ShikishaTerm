@@ -6455,13 +6455,10 @@ return o"#,
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let said = match asked {
-                        AiAsk::Model(conn) => crate::bridge::complete(
-                            &conn.url,
-                            &conn.model,
-                            &conn.headers,
-                            conn.timeout,
+                        AiAsk::Model(conn) => crate::bridge::talk(
+                            &conn,
+                            &[serde_json::json!({"role": "user", "content": prompt})],
                             None,
-                            &prompt,
                         ),
                         AiAsk::Cli(engine) if light => crate::webui::ask_local_ai_light(&prompt, engine.as_deref()),
                         AiAsk::Cli(engine) => crate::webui::ask_local_ai(&prompt, engine.as_deref()),
@@ -7157,6 +7154,7 @@ mod tests {
             "slowpoke".to_string(),
             crate::config::ProviderConn {
                 url: format!("http://127.0.0.1:{port}/v1"),
+                api: crate::config::API_CHAT_COMPLETIONS.to_string(),
                 headers: Default::default(),
                 timeout: Some(Duration::from_secs(20)),
                 speaks: crate::config::SPEAKS_CHAT.to_string(),
