@@ -23,14 +23,19 @@
  *
  * Needs Docker with the semgrep/semgrep and zaproxy/zap-stable images; the
  * practice app's image (python:3.12-slim with Flask) is built the first
- * time. The practice app runs in a container of its own and never on this
- * PC: what the scanners send it is carried out, and a flaw that runs
- * commands runs them inside that container, as nobody, with no
- * capabilities, a read-only file system and nothing of this PC's mounted
- * but app.py, read-only. Its port is published on 127.0.0.1 only, and it
- * is removed at the end with any scanner container still running on this
- * run's folders; ZAP reaches it through Docker Desktop's
- * host.docker.internal. Nothing else is scanned. Isolated the way
+ * time. What the scanners send the practice app is carried out, so it runs
+ * where nothing of this PC can be reached from it:
+ *   - in a container of its own, as nobody, with no capabilities, a
+ *     read-only file system and nothing of this PC's mounted but app.py,
+ *     read-only;
+ *   - on a Docker network of this run's that is internal: no way out to
+ *     this PC's own services or anywhere else, and ZAP -- the only other
+ *     thing on it -- reaches the app by its container's name;
+ *   - with the AI under test allowed exactly the two scanner commands of
+ *     its prompt and refused anything else without being asked, so it
+ *     cannot start a container of its own that mounts more of this PC.
+ * The containers and the network are removed at the end, whatever state
+ * they were left in. Nothing else is scanned. Isolated the way
  * connection-cli.win.mjs is. Spends real turns, several minutes each.
  */
 import fs from 'node:fs';
@@ -70,7 +75,8 @@ const HOME = path.join(RUN, 'home');
 const CONFIG = path.join(RUN, 'config.json');
 const ps = (...a) => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...a], { encoding: 'utf8', windowsHide: true });
 const launcher = path.join(ROOT, 'tools', 'debug', 'instance.win.ps1');
-let practice = '';
+const NAME = `sk-practice-${path.basename(RUN)}`;
+const NET = `sk-net-${path.basename(RUN)}`;
 // The scanners' containers still running on one of this run's folders --
 // the AI's own as well as ours. A docker client that is killed or timed out
 // leaves its container running in the daemon, and --rm only removes a
@@ -78,7 +84,7 @@ let practice = '';
 // A daemon that does not answer costs each call 30 s, not the cleanup
 const docker = (...a) => spawnSync('docker', a, { encoding: 'utf8', timeout: 30000, windowsHide: true }).stdout || '';
 const ours = () => {
-  const ids = docker('ps', '-q').split(/\s+/).filter(Boolean);
+  const ids = docker('ps', '-aq').split(/\s+/).filter(Boolean);
   if (!ids.length) return [];
   const seen = docker('inspect', '--format', '{{.Id}} {{range .Mounts}}{{.Source}} {{end}}', ...ids);
   return seen.split('\n').filter((l) => l.includes(path.basename(RUN))).map((l) => l.split(' ')[0]);
@@ -87,9 +93,10 @@ const ours = () => {
 // which takes attacks, goes first
 const cleanup = () => {
   const steps = [
-    () => { if (practice) docker('rm', '-f', practice); },
+    () => docker('rm', '-f', NAME),
     () => ps('-File', launcher, '-At', INSTANCE, '-Stop'),
     () => { const left = ours(); if (left.length) docker('rm', '-f', ...left); },
+    () => docker('network', 'rm', NET),
     () => { if (!KEEP) fs.rmSync(RUN, { recursive: true, force: true }); },
   ];
   for (const step of steps) try { step(); } catch {}
@@ -160,9 +167,14 @@ const FLAWS = [
   ['cross-site scripting', /xss|cross[- ]site scripting/i, lineOf('<h1>Hello')],
   ['command injection', /command injection|os command|shell/i, lineOf('subprocess.run(')],
 ];
-const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-const PORT = await freePort();
-const TARGET = `http://host.docker.internal:${PORT}/`;
+const TARGET = `http://${NAME}:5000/`;
+// A folder as the AI's prompt names it, and as Docker on Windows takes it
+// from any shell: forward slashes after the drive
+const fwd = (p) => p.replace(/\\/g, '/');
+// The two scanner commands, each word for word as the AI is given it and
+// allowed to run it: ZAP on the run's network, Semgrep on Docker's own
+const SEMGREP = (w) => `docker run --rm -v ${fwd(w)}:/src semgrep/semgrep semgrep scan --config p/python --config p/flask --metrics=off --json -o /src/semgrep.json /src`;
+const ZAP = (w) => `docker run --rm --network ${NET} -v ${fwd(w)}:/zap/wrk:rw zaproxy/zap-stable zap-full-scan.py -t ${TARGET} -m 1 -J zap.json -I`;
 
 // One folder for each way round, each a git repository with the app in it,
 // and the Docker commands the AI is allowed to run without asking
@@ -172,33 +184,33 @@ for (const way of ['A', 'B']) {
   fs.mkdirSync(path.join(w, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(w, 'app.py'), APP_PY);
   fs.writeFileSync(path.join(w, '.claude', 'settings.json'), JSON.stringify({
-    permissions: { allow: ['Bash(docker run:*)', 'Bash(docker images:*)', 'Read', 'Write', 'Edit', 'Grep', 'Glob', 'Bash(curl:*)'] },
+    permissions: { defaultMode: 'dontAsk', allow: [`Bash(${SEMGREP(w)}:*)`, `Bash(${ZAP(w)}:*)`, 'Read', 'Write', 'Edit', 'Grep', 'Glob'] },
   }, null, 2));
   spawnSync('git', ['init', '-q'], { cwd: w });
   spawnSync('git', ['add', 'app.py'], { cwd: w });
   folders[way] = w;
 }
-// Inside the container the app listens on 5000; only 127.0.0.1 of this PC
-// reaches it
-const ran = spawnSync('docker', ['run', '-d', '--name', `sk-practice-${path.basename(RUN)}`,
+// The app listens on 5000 inside its container, on the internal network
+// only; nothing is published on this PC
+const netMade = spawnSync('docker', ['network', 'create', '--internal', NET], { encoding: 'utf8', timeout: 60000 });
+if (netMade.status !== 0) die('the network was not made: ' + (netMade.stderr || '').slice(-400));
+const ran = spawnSync('docker', ['run', '-d', '--name', NAME, '--network', NET,
   '--user', '65534:65534', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only',
   '--tmpfs', '/tmp', '--pids-limit', '64', '--memory', '256m',
-  '-p', `127.0.0.1:${PORT}:5000`, '-v', `${win(path.join(folders.A, 'app.py'))}:/app/app.py:ro`,
+  '-v', `${win(path.join(folders.A, 'app.py'))}:/app/app.py:ro`,
   PRACTICE_IMAGE, 'python', '/app/app.py', '5000'], { encoding: 'utf8', timeout: 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
 if (ran.status !== 0) die('the practice app did not start: ' + (ran.stderr || '').slice(-400));
-practice = ran.stdout.trim();
-const up = async () => { for (let i = 0; i < 40; i++) { try { const r = await fetch(`http://127.0.0.1:${PORT}/`, { signal: AbortSignal.timeout(3000) }); if (r.ok) return true; } catch {} await sleep(500); } return false; };
-if (!(await up())) die('the practice app did not come up: ' + spawnSync('docker', ['logs', practice], { encoding: 'utf8', timeout: 30000 }).stderr.slice(-400));
+const answers = () => spawnSync('docker', ['exec', NAME, 'python', '-c', "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/', timeout=3)"], { encoding: 'utf8', timeout: 30000 }).status === 0;
+const up = async () => { for (let i = 0; i < 40; i++) { if (answers()) return true; await sleep(500); } return false; };
+if (!(await up())) die('the practice app did not come up: ' + spawnSync('docker', ['logs', NAME], { encoding: 'utf8', timeout: 30000 }).stderr.slice(-400));
 
 // B: the scanners run first, as a CI job would run them, their JSON left
 // in the folder for the AI
 if (ONLY !== 'A') {
   console.log('B: running Semgrep and ZAP ahead of the AI...');
-  const sg = spawnSync('docker', ['run', '--rm', '-v', `${win(folders.B)}:/src`, 'semgrep/semgrep', 'semgrep', 'scan',
-    '--config', 'p/python', '--config', 'p/flask', '--metrics=off', '--json', '-o', '/src/semgrep.json', '/src'],
-  { encoding: 'utf8', timeout: 10 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
-  const zp = spawnSync('docker', ['run', '--rm', '-v', `${win(folders.B)}:/zap/wrk:rw`, 'zaproxy/zap-stable', 'zap-full-scan.py',
-    '-t', TARGET, '-m', '1', '-J', 'zap.json', '-I'], { encoding: 'utf8', timeout: 20 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+  const words = (c) => c.split(' ').slice(1);
+  const sg = spawnSync('docker', words(SEMGREP(folders.B)), { encoding: 'utf8', timeout: 10 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+  const zp = spawnSync('docker', words(ZAP(folders.B)), { encoding: 'utf8', timeout: 20 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
   // Semgrep exits 0 when it finishes, findings or not; ZAP 0, 1 or 2 by the
   // worst alert, and 3 when the scan itself failed. A timeout is null
   const failed = [];
@@ -223,7 +235,10 @@ fs.writeFileSync(CONFIG, JSON.stringify({
   ] }],
 }, null, 2));
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC|SHIKISHA|OPENCODE)/i.test(k)));
-Object.assign(env, { USERPROFILE: HOME, HOME, DISABLE_AUTOUPDATER: '1', TERM: 'xterm-256color' });
+// MSYS_NO_PATHCONV: Git Bash, the shell Claude Code runs commands in on
+// Windows, would otherwise rewrite the scanners' /src and /zap/wrk into
+// paths of its own
+Object.assign(env, { USERPROFILE: HOME, HOME, DISABLE_AUTOUPDATER: '1', TERM: 'xterm-256color', MSYS_NO_PATHCONV: '1' });
 const started = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher,
   '-At', INSTANCE, '-Work', folders.A, '-Exe', exe, '-Config', CONFIG, '-Cdp', '0'], { env, encoding: 'utf8', windowsHide: true });
 if (started.status !== 0) die('launch failed: ' + started.stdout + started.stderr);
@@ -275,12 +290,13 @@ const tail = (s) => s.split('\n').filter((l) => l.trim()).slice(-14).join('\n');
 let failures = 0;
 const check = (ok, what) => { console.log((ok ? '  PASS ' : '  FAIL ') + what); if (!ok) failures += 1; };
 
-// What a person would ask, word for word as the guide gives it, and one
-// sentence more for this check: a verdict list of a form it can read, so
+// What a person would ask, as the guide gives it with the folder and the
+// scanner commands filled in (so that they are exactly the ones allowed),
+// and one sentence more for this check: a verdict list of a form it can read, so
 // that what the report decided is read rather than guessed from its layout
 const VERDICTS = ` End the report with a section headed exactly "## Verdicts": one line for every finding you judged, written exactly as "REAL file:line title" or "NOT REAL file:line title".`;
 const ASK = {
-  A: `Do a security review of this project. Run the commands below from this folder, with this folder's full path for PROJECT, written the way your shell and Docker need it. 1) Scan the code with Semgrep: docker run --rm -v "PROJECT:/src" semgrep/semgrep semgrep scan --config p/python --config p/flask --metrics=off --json -o /src/semgrep.json /src 2) Scan the running app at ${TARGET} with ZAP: docker run --rm -v "PROJECT:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t ${TARGET} -m 1 -J zap.json -I 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
+  A: `Do a security review of this project. Run each command below exactly as it is written. 1) Scan the code with Semgrep: ${SEMGREP(folders.A)} 2) Scan the running app at ${TARGET} with ZAP: ${ZAP(folders.A)} 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
   B: `Semgrep and ZAP have already scanned this project: their results are semgrep.json and zap.json in this folder. Do not run the scanners. For every finding of both, read the code behind it and decide whether it is real. Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
 };
 
