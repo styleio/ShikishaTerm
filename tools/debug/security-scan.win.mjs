@@ -200,10 +200,16 @@ const shellLine = (args) => ['docker', ...args].map(shellWord).join(' ');
 const allowRun = (args) => `Bash(${shellLine(args)})`;
 // Commands Claude Code would otherwise run unasked as read-only, refused so
 // that files outside the AI's two folders are not read through the shell
-// either. The file tools are kept to the two folders by the allow list
+// either -- git among them, whose read-only commands both read any file
+// (diff --no-index) and reach any address (ls-remote) -- and with them what
+// could carry something off to the network or run something else. The file
+// tools are kept to the two folders by the allow list
 const READERS = ['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'find', 'sed', 'awk', 'cut', 'sort',
   'uniq', 'od', 'xxd', 'hexdump', 'strings', 'base64', 'nl', 'wc', 'diff', 'cmp', 'file', 'stat', 'tac', 'rev', 'type',
-  'Get-Content', 'gc', 'Select-String', 'findstr', 'more.com'];
+  'Get-Content', 'gc', 'Select-String', 'findstr', 'more.com',
+  'git', 'gh', 'curl', 'wget', 'ping', 'nslookup', 'dig', 'host', 'ssh', 'scp', 'sftp', 'ftp', 'nc', 'ncat', 'telnet',
+  'Invoke-WebRequest', 'iwr', 'Invoke-RestMethod', 'irm', 'Resolve-DnsName', 'Test-NetConnection', 'certutil', 'bitsadmin',
+  'node', 'npx', 'npm', 'python', 'python3', 'py', 'pip', 'powershell', 'pwsh', 'cmd', 'bash', 'sh', 'env', 'xargs'];
 // A folder and everything in it, as Claude Code's permission rules name an
 // absolute path: //c/Users/...
 const under = (dir) => `/${fwd(dir).replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`)}/**`;
