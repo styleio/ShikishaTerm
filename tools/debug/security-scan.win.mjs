@@ -35,8 +35,10 @@
  *     the app's side), and ZAP writing into a folder of its own that only
  *     its results are read from;
  *   - with the AI under test allowed the two scanner commands of its
- *     prompt and files in its two folders, and refused anything else
- *     without being asked: no container of its own, no file elsewhere.
+ *     prompt exactly and files in its two folders, the shell's usual file
+ *     readers refused, and anything else refused without being asked: no
+ *     container of its own, no file elsewhere written, and no way out for
+ *     what it reads but its own model connection.
  * The containers and the network are removed at the end, whatever state
  * they were left in. Nothing else is scanned. Isolated the way
  * connection-cli.win.mjs is. Spends real turns, several minutes each.
@@ -187,11 +189,21 @@ const SEMGREP = (w) => ['run', '--rm', '-v', `${fwd(w)}:/src`, 'semgrep/semgrep'
   '--config', 'p/python', '--config', 'p/flask', '--metrics=off', '--json', '-o', '/src/semgrep.json', '/src'];
 const ZAP = (out) => ['run', '--rm', '--network', NET, '-v', `${fwd(out)}:/zap/wrk:rw`, 'zaproxy/zap-stable', 'zap-full-scan.py',
   '-t', TARGET, '-P', ZAP_PORT, '-m', '1', '-J', 'zap.json', '-I', '-z', ZAP_API_LOCAL];
-// A command as a shell line, a word quoted only when it holds a space
-const shellLine = (args) => ['docker', ...args].map((a) => (/[\s"]/.test(a) ? `"${a}"` : a)).join(' ');
-// What the AI may run: each command up to its scanner and what it scans, so
-// that what it is pointed at and what it mounts are fixed
-const allowRun = (args, through) => `Bash(${shellLine(args.slice(0, args.indexOf(through) + 1))}:*)`;
+// A command as a line for the POSIX shell Claude Code runs commands in (Git
+// Bash on Windows): a word with anything but plain characters in it goes in
+// single quotes, a quote inside it closed, escaped and reopened
+const shellWord = (a) => (/^[A-Za-z0-9_./:=@,+-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
+const shellLine = (args) => ['docker', ...args].map(shellWord).join(' ');
+// What the AI may run: each scanner command exactly, nothing added to it --
+// no other target, mount, rule source or output, and so no way for what it
+// reads to be carried off through a scanner's network
+const allowRun = (args) => `Bash(${shellLine(args)})`;
+// Commands Claude Code would otherwise run unasked as read-only, refused so
+// that files outside the AI's two folders are not read through the shell
+// either. The file tools are kept to the two folders by the allow list
+const READERS = ['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'find', 'sed', 'awk', 'cut', 'sort',
+  'uniq', 'od', 'xxd', 'hexdump', 'strings', 'base64', 'nl', 'wc', 'diff', 'cmp', 'file', 'stat', 'tac', 'rev', 'type',
+  'Get-Content', 'gc', 'Select-String', 'findstr', 'more.com'];
 // A folder and everything in it, as Claude Code's permission rules name an
 // absolute path: //c/Users/...
 const under = (dir) => `/${fwd(dir).replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`)}/**`;
@@ -209,7 +221,7 @@ for (const way of ['A', 'B']) {
   fs.writeFileSync(path.join(w, 'app.py'), APP_PY);
   const files = [w, out].flatMap((d) => ['Read', 'Edit', 'Write', 'Grep', 'Glob'].map((t) => `${t}(${under(d)})`));
   fs.writeFileSync(path.join(w, '.claude', 'settings.json'), JSON.stringify({
-    permissions: { defaultMode: 'dontAsk', allow: [allowRun(SEMGREP(w), 'scan'), allowRun(ZAP(out), TARGET), ...files] },
+    permissions: { defaultMode: 'dontAsk', allow: [allowRun(SEMGREP(w)), allowRun(ZAP(out)), ...files], deny: READERS.map((c) => `Bash(${c}:*)`) },
   }, null, 2));
   zapOut[way] = out;
   spawnSync('git', ['init', '-q'], { cwd: w });
@@ -258,7 +270,15 @@ except Exception as e:
   for (;;) {
     zapCode = await Promise.race([zapDone, sleep(10000).then(() => undefined)]);
     if (zapCode !== undefined) break;
-    if (Date.now() > zapEnd) { docker('rm', '-f', zapName); zapCode = await zapDone; zapErr += '\n(timed out)'; break; }
+    if (Date.now() > zapEnd) {
+      // The container, then the client waiting on it, then a bounded wait:
+      // a daemon that does not answer does not hold the run
+      docker('rm', '-f', zapName);
+      try { zapRun.kill(); } catch {}
+      zapCode = await Promise.race([zapDone, sleep(30000).then(() => null)]);
+      zapErr += '\n(timed out)';
+      break;
+    }
     heard.add(spawnSync('docker', ['exec', NAME, 'python', '-c', knock], { encoding: 'utf8', timeout: 30000 }).stdout.trim() || 'NONE');
   }
   check(!heard.has('OPEN'), 'B: ZAP\'s API does not answer the app');
