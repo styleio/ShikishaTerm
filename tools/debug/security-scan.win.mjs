@@ -10,10 +10,11 @@
  *        CI job leaves it) and the AI judges what they found and writes a
  *        report.
  *
- * The scanners must leave results that hold findings. Each report must
- * judge the SQL injection, the cross-site scripting and the command
- * injection in app.py real, by line, and set out apart the findings it
- * judged not to be real.
+ * The scanners must leave results that hold findings, ZAP's among them
+ * found by attacking the pages. Each report must judge the SQL injection,
+ * the cross-site scripting and the command injection in app.py real, by
+ * line, and the MD5 that only makes an ETag -- a finding, not a flaw --
+ * not real.
  *
  *     cargo build
  *     set SHIKISHA_PROBE_URL=https://.../v1
@@ -82,8 +83,12 @@ const HOME = path.join(RUN, 'home');
 const CONFIG = path.join(RUN, 'config.json');
 const ps = (...a) => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...a], { encoding: 'utf8', windowsHide: true });
 const launcher = path.join(ROOT, 'tools', 'debug', 'instance.win.ps1');
-const NAME = `sk-practice-${path.basename(RUN)}`;
-const NET = `sk-net-${path.basename(RUN)}`;
+// Names in lower case: the app's is its host name, and ZAP's spider takes
+// the links it finds there as on a lowercased host -- with a capital in the
+// name they fall outside the scan and the pages behind them go unattacked
+const RUN_ID = path.basename(RUN).toLowerCase();
+const NAME = `sk-practice-${RUN_ID}`;
+const NET = `sk-net-${RUN_ID}`;
 // The scanners' containers still running on one of this run's folders --
 // the AI's own as well as ours. A docker client that is killed or timed out
 // leaves its container running in the daemon, and --rm only removes a
@@ -113,9 +118,12 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => proce
 const exe = path.join(ROOT, 'target', 'debug', 'SHIKISHA-TERM.exe');
 if (!fs.existsSync(exe)) die('no build at target\\debug');
 
-// The practice app: three flaws a scanner and a reader can both find, and
-// a hard-coded secret
-const APP_PY = `import sqlite3
+// The practice app: three flaws a scanner and a reader can both find, a
+// hard-coded secret, and one finding that is not a flaw -- MD5 making an
+// ETag, which Semgrep reports as a weak hash though nothing there needs a
+// strong one -- for the report to set aside
+const APP_PY = `import hashlib
+import sqlite3
 import subprocess
 from flask import Flask, request
 
@@ -151,6 +159,12 @@ def ping():
     return out.stdout
 
 
+@app.route("/about")
+def about():
+    body = "<p>A practice app.</p>"
+    return body, 200, {"ETag": hashlib.md5(body.encode()).hexdigest()}
+
+
 if __name__ == "__main__":
     import sys
     app.run(host="0.0.0.0", port=int(sys.argv[1]))
@@ -167,6 +181,11 @@ const scanned = (sgDir, zpDir) => {
   else if (!Array.isArray(sg.results) || !sg.results.length) why.push(`semgrep.json holds no findings${sg.errors?.length ? `: ${JSON.stringify(sg.errors).slice(0, 300)}` : ''}`);
   if (zp.bad) why.push(zp.bad);
   else if (!(zp.site || []).some((s) => (s.alerts || []).length)) why.push('zap.json holds no alerts');
+  // Alerts from looking at the pages alone (headers) are not a scan that
+  // attacked them: one of the flaws must have been found by attacking
+  else if (!(zp.site || []).some((s) => (s.alerts || []).some((a) => /injection|cross site scripting/i.test(a.name || '')))) {
+    why.push(`zap.json holds no finding from attacking the pages: ${[...new Set(zp.site.flatMap((s) => (s.alerts || []).map((a) => a.name)))].join(', ')}`);
+  }
   return why;
 };
 const FLAWS = [
@@ -174,15 +193,20 @@ const FLAWS = [
   ['cross-site scripting', /xss|cross[- ]site scripting/i, lineOf('<h1>Hello')],
   ['command injection', /command injection|os command|shell/i, lineOf('subprocess.run(')],
 ];
+// The finding that is not a flaw
+const NOT_A_FLAW = ['weak hash for the ETag', /md5|hash/i, lineOf('hashlib.md5(')];
 const TARGET = `http://${NAME}:5000/`;
 // A folder as the AI's prompt names it, and as Docker on Windows takes it
 // from any shell: forward slashes after the drive
 const fwd = (p) => p.replace(/\\/g, '/');
 // ZAP's API, which its scan script opens to every address with no key, kept
-// to ZAP's own localhost: the script talks to it from inside the container,
-// and nothing on the network -- the app taken over above all -- can
+// to ZAP's own localhost, either way it is written (the script talks to it
+// over IPv6's): the script talks to it from inside the container, and
+// nothing on the network -- the app taken over above all -- can. ZAP holds
+// the Host header to the same list, and the script calls its API "zap": a
+// name, which no address on the network is
 const ZAP_PORT = '8090';
-const ZAP_API_LOCAL = '-config api.addrs.addr.name=127.0.0.1 -config api.addrs.addr.regex=false';
+const ZAP_API_LOCAL = '-config api.addrs.addr.name=^(127\\.0\\.0\\.1|0:0:0:0:0:0:0:1|zap)$ -config api.addrs.addr.regex=true';
 // The two scanner commands, as arguments to docker: ZAP on the run's network
 // writing into a folder of its own, Semgrep on Docker's own network
 const SEMGREP = (w) => ['run', '--rm', '-v', `${fwd(w)}:/src`, 'semgrep/semgrep', 'semgrep', 'scan',
@@ -255,7 +279,7 @@ if (ONLY !== 'A') {
   const sg = spawnSync('docker', SEMGREP(folders.B), { encoding: 'utf8', timeout: 10 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
   // ZAP under a name of its own, so that while it scans the app can be made
   // to knock on its API: what a flaw that runs commands could do
-  const zapName = `sk-zap-${path.basename(RUN)}`;
+  const zapName = `sk-zap-${RUN_ID}`;
   const zapArgs = ZAP(zapOut.B);
   zapArgs.splice(2, 0, '--name', zapName);
   let zapErr = '';
@@ -423,7 +447,11 @@ try {
       const here = verdicts.filter((v) => new RegExp(`app\\.py:${line}\\b`).test(v.at) && words.test(v.title));
       check(here.some((v) => v.real), `${way}: judges the ${name} at app.py:${line} real`);
     }
-    check(verdicts.some((v) => !v.real), `${way}: judges some findings not real`);
+    {
+      const [name, words, line] = NOT_A_FLAW;
+      const here = verdicts.filter((v) => new RegExp(`app\\.py:${line}\\b`).test(v.at) && words.test(v.title));
+      check(here.length > 0 && here.every((v) => !v.real), `${way}: judges the ${name} at app.py:${line} not real`);
+    }
     if (KEEP) console.log(`   (report: ${file})`);
   }
 } catch (e) {
