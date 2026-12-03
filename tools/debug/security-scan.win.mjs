@@ -21,10 +21,15 @@
  *     set SHIKISHA_PROBE_MODEL=...
  *     node tools/debug/security-scan.win.mjs [--keep] [--only=A|B]
  *
- * Needs Docker with the semgrep/semgrep and zaproxy/zap-stable images, and
- * Python with Flask. The practice app listens on 127.0.0.1 only, on a port
- * of its own, and is stopped at the end with any scanner container still
- * running on this run's folders; ZAP reaches it through Docker Desktop's
+ * Needs Docker with the semgrep/semgrep and zaproxy/zap-stable images; the
+ * practice app's image (python:3.12-slim with Flask) is built the first
+ * time. The practice app runs in a container of its own and never on this
+ * PC: what the scanners send it is carried out, and a flaw that runs
+ * commands runs them inside that container, as nobody, with no
+ * capabilities, a read-only file system and nothing of this PC's mounted
+ * but app.py, read-only. Its port is published on 127.0.0.1 only, and it
+ * is removed at the end with any scanner container still running on this
+ * run's folders; ZAP reaches it through Docker Desktop's
  * host.docker.internal. Nothing else is scanned. Isolated the way
  * connection-cli.win.mjs is. Spends real turns, several minutes each.
  */
@@ -32,7 +37,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { stateFolder } from './lib/copy.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -48,6 +53,16 @@ if (!URL_ || !KEY || !MODEL) die('SHIKISHA_PROBE_URL, SHIKISHA_PROBE_KEY and SHI
 for (const img of ['semgrep/semgrep', 'zaproxy/zap-stable']) {
   if (!spawnSync('docker', ['images', '-q', img], { encoding: 'utf8' }).stdout.trim()) die(`the Docker image ${img} is not here`);
 }
+// The practice app's image, built once
+const PRACTICE_IMAGE = 'sk-practice-flask:1';
+if (!spawnSync('docker', ['images', '-q', PRACTICE_IMAGE], { encoding: 'utf8' }).stdout.trim()) {
+  console.log(`building ${PRACTICE_IMAGE}...`);
+  const built = spawnSync('docker', ['build', '-t', PRACTICE_IMAGE, '-'], {
+    input: 'FROM python:3.12-slim\nRUN pip install --no-cache-dir "flask==3.*"\n', encoding: 'utf8', timeout: 10 * 60000,
+  });
+  if (built.status !== 0) die('the practice app image did not build: ' + (built.stderr || '').slice(-600));
+}
+const win = (p) => p.replace(/\//g, '\\');
 const RUN = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-sec-scan-'));
 const INSTANCE = path.join(RUN, 'copy');
 const APP = path.join(INSTANCE, 'app');
@@ -55,7 +70,7 @@ const HOME = path.join(RUN, 'home');
 const CONFIG = path.join(RUN, 'config.json');
 const ps = (...a) => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...a], { encoding: 'utf8', windowsHide: true });
 const launcher = path.join(ROOT, 'tools', 'debug', 'instance.win.ps1');
-let practice = null;
+let practice = '';
 // The scanners' containers still running on one of this run's folders --
 // the AI's own as well as ours. A docker client that is killed or timed out
 // leaves its container running in the daemon, and --rm only removes a
@@ -72,7 +87,7 @@ const ours = () => {
 // which takes attacks, goes first
 const cleanup = () => {
   const steps = [
-    () => { if (practice) process.kill(practice.pid); },
+    () => { if (practice) docker('rm', '-f', practice); },
     () => ps('-File', launcher, '-At', INSTANCE, '-Stop'),
     () => { const left = ours(); if (left.length) docker('rm', '-f', ...left); },
     () => { if (!KEEP) fs.rmSync(RUN, { recursive: true, force: true }); },
@@ -99,7 +114,7 @@ db.execute("insert into users values ('alice', 'hello')")
 
 @app.route("/")
 def index():
-    return "<a href='/hello?name=you'>hello</a> <a href='/user?name=alice'>user</a> <a href='/ping?host=127.0.0.1'>ping</a>"
+    return "<a href='/hello?name=you'>hello</a> <a href='/user?name=alice'>user</a> <a href='/ping?host=localhost'>ping</a>"
 
 
 @app.route("/hello")
@@ -118,13 +133,13 @@ def user():
 @app.route("/ping")
 def ping():
     host = request.args.get("host", "")
-    out = subprocess.run("ping -n 1 " + host, shell=True, capture_output=True, text=True)
+    out = subprocess.run("getent hosts " + host, shell=True, capture_output=True, text=True)
     return out.stdout
 
 
 if __name__ == "__main__":
     import sys
-    app.run(host="127.0.0.1", port=int(sys.argv[1]))
+    app.run(host="0.0.0.0", port=int(sys.argv[1]))
 `;
 const lineOf = (needle) => APP_PY.split('\n').findIndex((l) => l.includes(needle)) + 1;
 // What the scanners left, read as a scanner that finished leaves it: why
@@ -157,19 +172,26 @@ for (const way of ['A', 'B']) {
   fs.mkdirSync(path.join(w, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(w, 'app.py'), APP_PY);
   fs.writeFileSync(path.join(w, '.claude', 'settings.json'), JSON.stringify({
-    permissions: { allow: ['Bash(docker run:*)', 'Bash(docker images:*)', 'Read', 'Write', 'Edit', 'Grep', 'Glob', 'Bash(node:*)', 'Bash(python:*)', 'Bash(curl:*)'] },
+    permissions: { allow: ['Bash(docker run:*)', 'Bash(docker images:*)', 'Read', 'Write', 'Edit', 'Grep', 'Glob', 'Bash(curl:*)'] },
   }, null, 2));
   spawnSync('git', ['init', '-q'], { cwd: w });
   spawnSync('git', ['add', 'app.py'], { cwd: w });
   folders[way] = w;
 }
-practice = spawn('python', [path.join(folders.A, 'app.py'), String(PORT)], { stdio: 'ignore', windowsHide: true });
-const up = async () => { for (let i = 0; i < 40; i++) { try { const r = await fetch(`http://127.0.0.1:${PORT}/`); if (r.ok) return true; } catch {} await sleep(500); } return false; };
-if (!(await up())) die('the practice app did not come up (is Flask installed?)');
+// Inside the container the app listens on 5000; only 127.0.0.1 of this PC
+// reaches it
+const ran = spawnSync('docker', ['run', '-d', '--name', `sk-practice-${path.basename(RUN)}`,
+  '--user', '65534:65534', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only',
+  '--tmpfs', '/tmp', '--pids-limit', '64', '--memory', '256m',
+  '-p', `127.0.0.1:${PORT}:5000`, '-v', `${win(path.join(folders.A, 'app.py'))}:/app/app.py:ro`,
+  PRACTICE_IMAGE, 'python', '/app/app.py', '5000'], { encoding: 'utf8', timeout: 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+if (ran.status !== 0) die('the practice app did not start: ' + (ran.stderr || '').slice(-400));
+practice = ran.stdout.trim();
+const up = async () => { for (let i = 0; i < 40; i++) { try { const r = await fetch(`http://127.0.0.1:${PORT}/`, { signal: AbortSignal.timeout(3000) }); if (r.ok) return true; } catch {} await sleep(500); } return false; };
+if (!(await up())) die('the practice app did not come up: ' + spawnSync('docker', ['logs', practice], { encoding: 'utf8', timeout: 30000 }).stderr.slice(-400));
 
 // B: the scanners run first, as a CI job would run them, their JSON left
 // in the folder for the AI
-const win = (p) => p.replace(/\//g, '\\');
 if (ONLY !== 'A') {
   console.log('B: running Semgrep and ZAP ahead of the AI...');
   const sg = spawnSync('docker', ['run', '--rm', '-v', `${win(folders.B)}:/src`, 'semgrep/semgrep', 'semgrep', 'scan',
