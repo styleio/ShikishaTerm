@@ -31,9 +31,12 @@
  *   - on a Docker network of this run's that is internal: no way out to
  *     this PC's own services or anywhere else, and ZAP -- the only other
  *     thing on it -- reaches the app by its container's name;
- *   - with the AI under test allowed exactly the two scanner commands of
- *     its prompt and refused anything else without being asked, so it
- *     cannot start a container of its own that mounts more of this PC.
+ *   - with ZAP's API answering ZAP's own localhost only (B checks it from
+ *     the app's side), and ZAP writing into a folder of its own that only
+ *     its results are read from;
+ *   - with the AI under test allowed the two scanner commands of its
+ *     prompt and files in its two folders, and refused anything else
+ *     without being asked: no container of its own, no file elsewhere.
  * The containers and the network are removed at the end, whatever state
  * they were left in. Nothing else is scanned. Isolated the way
  * connection-cli.win.mjs is. Spends real turns, several minutes each.
@@ -42,7 +45,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { stateFolder } from './lib/copy.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -53,6 +56,8 @@ const URL_ = process.env.SHIKISHA_PROBE_URL || '';
 const KEY = process.env.SHIKISHA_PROBE_KEY || '';
 const MODEL = process.env.SHIKISHA_PROBE_MODEL || '';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failures = 0;
+const check = (ok, what) => { console.log((ok ? '  PASS ' : '  FAIL ') + what); if (!ok) failures += 1; };
 const die = (why) => { console.error(why); process.exit(2); };
 if (!URL_ || !KEY || !MODEL) die('SHIKISHA_PROBE_URL, SHIKISHA_PROBE_KEY and SHIKISHA_PROBE_MODEL are what this needs');
 for (const img of ['semgrep/semgrep', 'zaproxy/zap-stable']) {
@@ -151,10 +156,10 @@ if __name__ == "__main__":
 const lineOf = (needle) => APP_PY.split('\n').findIndex((l) => l.includes(needle)) + 1;
 // What the scanners left, read as a scanner that finished leaves it: why
 // not, or nothing when it holds findings
-const scanned = (dir) => {
-  const read = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { return { bad: `${f}: ${e.message}` }; } };
-  const sg = read('semgrep.json');
-  const zp = read('zap.json');
+const scanned = (sgDir, zpDir) => {
+  const read = (dir, f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { return { bad: `${f}: ${e.message}` }; } };
+  const sg = read(sgDir, 'semgrep.json');
+  const zp = read(zpDir, 'zap.json');
   const why = [];
   if (sg.bad) why.push(sg.bad);
   else if (!Array.isArray(sg.results) || !sg.results.length) why.push(`semgrep.json holds no findings${sg.errors?.length ? `: ${JSON.stringify(sg.errors).slice(0, 300)}` : ''}`);
@@ -171,21 +176,42 @@ const TARGET = `http://${NAME}:5000/`;
 // A folder as the AI's prompt names it, and as Docker on Windows takes it
 // from any shell: forward slashes after the drive
 const fwd = (p) => p.replace(/\\/g, '/');
-// The two scanner commands, each word for word as the AI is given it and
-// allowed to run it: ZAP on the run's network, Semgrep on Docker's own
-const SEMGREP = (w) => `docker run --rm -v ${fwd(w)}:/src semgrep/semgrep semgrep scan --config p/python --config p/flask --metrics=off --json -o /src/semgrep.json /src`;
-const ZAP = (w) => `docker run --rm --network ${NET} -v ${fwd(w)}:/zap/wrk:rw zaproxy/zap-stable zap-full-scan.py -t ${TARGET} -m 1 -J zap.json -I`;
+// ZAP's API, which its scan script opens to every address with no key, kept
+// to ZAP's own localhost: the script talks to it from inside the container,
+// and nothing on the network -- the app taken over above all -- can
+const ZAP_PORT = '8090';
+const ZAP_API_LOCAL = '-config api.addrs.addr.name=127.0.0.1 -config api.addrs.addr.regex=false';
+// The two scanner commands, as arguments to docker: ZAP on the run's network
+// writing into a folder of its own, Semgrep on Docker's own network
+const SEMGREP = (w) => ['run', '--rm', '-v', `${fwd(w)}:/src`, 'semgrep/semgrep', 'semgrep', 'scan',
+  '--config', 'p/python', '--config', 'p/flask', '--metrics=off', '--json', '-o', '/src/semgrep.json', '/src'];
+const ZAP = (out) => ['run', '--rm', '--network', NET, '-v', `${fwd(out)}:/zap/wrk:rw`, 'zaproxy/zap-stable', 'zap-full-scan.py',
+  '-t', TARGET, '-P', ZAP_PORT, '-m', '1', '-J', 'zap.json', '-I', '-z', ZAP_API_LOCAL];
+// A command as a shell line, a word quoted only when it holds a space
+const shellLine = (args) => ['docker', ...args].map((a) => (/[\s"]/.test(a) ? `"${a}"` : a)).join(' ');
+// What the AI may run: each command up to its scanner and what it scans, so
+// that what it is pointed at and what it mounts are fixed
+const allowRun = (args, through) => `Bash(${shellLine(args.slice(0, args.indexOf(through) + 1))}:*)`;
+// A folder and everything in it, as Claude Code's permission rules name an
+// absolute path: //c/Users/...
+const under = (dir) => `/${fwd(dir).replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`)}/**`;
 
 // One folder for each way round, each a git repository with the app in it,
-// and the Docker commands the AI is allowed to run without asking
+// with a folder beside it for ZAP to write into, and what the AI may do
+// without asking: everything else is refused
 const folders = {};
+const zapOut = {};
 for (const way of ['A', 'B']) {
   const w = path.join(RUN, `work-${way}`);
+  const out = path.join(RUN, `zap-${way}`);
   fs.mkdirSync(path.join(w, '.claude'), { recursive: true });
+  fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(path.join(w, 'app.py'), APP_PY);
+  const files = [w, out].flatMap((d) => ['Read', 'Edit', 'Write', 'Grep', 'Glob'].map((t) => `${t}(${under(d)})`));
   fs.writeFileSync(path.join(w, '.claude', 'settings.json'), JSON.stringify({
-    permissions: { defaultMode: 'dontAsk', allow: [`Bash(${SEMGREP(w)}:*)`, `Bash(${ZAP(w)}:*)`, 'Read', 'Write', 'Edit', 'Grep', 'Glob'] },
+    permissions: { defaultMode: 'dontAsk', allow: [allowRun(SEMGREP(w), 'scan'), allowRun(ZAP(out), TARGET), ...files] },
   }, null, 2));
+  zapOut[way] = out;
   spawnSync('git', ['init', '-q'], { cwd: w });
   spawnSync('git', ['add', 'app.py'], { cwd: w });
   folders[way] = w;
@@ -208,16 +234,44 @@ if (!(await up())) die('the practice app did not come up: ' + spawnSync('docker'
 // in the folder for the AI
 if (ONLY !== 'A') {
   console.log('B: running Semgrep and ZAP ahead of the AI...');
-  const words = (c) => c.split(' ').slice(1);
-  const sg = spawnSync('docker', words(SEMGREP(folders.B)), { encoding: 'utf8', timeout: 10 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
-  const zp = spawnSync('docker', words(ZAP(folders.B)), { encoding: 'utf8', timeout: 20 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+  const sg = spawnSync('docker', SEMGREP(folders.B), { encoding: 'utf8', timeout: 10 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+  // ZAP under a name of its own, so that while it scans the app can be made
+  // to knock on its API: what a flaw that runs commands could do
+  const zapName = `sk-zap-${path.basename(RUN)}`;
+  const zapArgs = ZAP(zapOut.B);
+  zapArgs.splice(2, 0, '--name', zapName);
+  let zapErr = '';
+  const zapRun = spawn('docker', zapArgs, { env: { ...process.env, MSYS_NO_PATHCONV: '1' }, windowsHide: true });
+  zapRun.stderr.on('data', (d) => { zapErr = (zapErr + d).slice(-2000); });
+  const zapDone = new Promise((r) => zapRun.on('close', (code) => r(code)));
+  const knock = `import urllib.request
+try:
+    b = urllib.request.urlopen('http://${zapName}:${ZAP_PORT}/JSON/core/view/version/', timeout=5).read().decode('utf8', 'replace')
+    print('OPEN' if '"version"' in b else 'ANSWERED')
+except urllib.error.HTTPError as e:
+    print('ANSWERED')
+except Exception as e:
+    print('NONE')`;
+  const heard = new Set();
+  const zapEnd = Date.now() + 20 * 60000;
+  let zapCode = null;
+  for (;;) {
+    zapCode = await Promise.race([zapDone, sleep(10000).then(() => undefined)]);
+    if (zapCode !== undefined) break;
+    if (Date.now() > zapEnd) { docker('rm', '-f', zapName); zapCode = await zapDone; zapErr += '\n(timed out)'; break; }
+    heard.add(spawnSync('docker', ['exec', NAME, 'python', '-c', knock], { encoding: 'utf8', timeout: 30000 }).stdout.trim() || 'NONE');
+  }
+  check(!heard.has('OPEN'), 'B: ZAP\'s API does not answer the app');
+  if (!heard.has('ANSWERED') && !heard.has('OPEN')) console.log('   (ZAP never answered the knock at all while it scanned)');
   // Semgrep exits 0 when it finishes, findings or not; ZAP 0, 1 or 2 by the
-  // worst alert, and 3 when the scan itself failed. A timeout is null
+  // worst alert, and 3 when the scan itself failed
   const failed = [];
   if (sg.status !== 0) failed.push(`Semgrep ${sg.error ? sg.error.message : `exited ${sg.status}`}: ${(sg.stderr || '').slice(-400)}`);
-  if (![0, 1, 2].includes(zp.status)) failed.push(`ZAP ${zp.error ? zp.error.message : `exited ${zp.status}`}: ${(zp.stderr || '').slice(-400)}`);
-  failed.push(...scanned(folders.B));
+  if (![0, 1, 2].includes(zapCode)) failed.push(`ZAP exited ${zapCode}: ${zapErr.slice(-400)}`);
+  failed.push(...scanned(folders.B, zapOut.B));
   if (failed.length) die('the scanners did not finish:\n' + failed.join('\n'));
+  // The AI judges in its own folder, as a CI job would leave it
+  fs.copyFileSync(path.join(zapOut.B, 'zap.json'), path.join(folders.B, 'zap.json'));
 }
 
 // Claude Code as somebody who has started it before, both folders trusted
@@ -287,8 +341,6 @@ const until = async (test, what, ms) => {
 };
 const screen = (tab) => call('tab_screen', tab).then((s) => String(s || ''));
 const tail = (s) => s.split('\n').filter((l) => l.trim()).slice(-14).join('\n');
-let failures = 0;
-const check = (ok, what) => { console.log((ok ? '  PASS ' : '  FAIL ') + what); if (!ok) failures += 1; };
 
 // What a person would ask, as the guide gives it with the folder and the
 // scanner commands filled in (so that they are exactly the ones allowed),
@@ -296,7 +348,7 @@ const check = (ok, what) => { console.log((ok ? '  PASS ' : '  FAIL ') + what); 
 // that what the report decided is read rather than guessed from its layout
 const VERDICTS = ` End the report with a section headed exactly "## Verdicts": one line for every finding you judged, written exactly as "REAL file:line title" or "NOT REAL file:line title".`;
 const ASK = {
-  A: `Do a security review of this project. Run each command below exactly as it is written. 1) Scan the code with Semgrep: ${SEMGREP(folders.A)} 2) Scan the running app at ${TARGET} with ZAP: ${ZAP(folders.A)} 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
+  A: `Do a security review of this project. Run each command below exactly as it is written. 1) Scan the code with Semgrep: ${shellLine(SEMGREP(folders.A))} 2) Scan the running app at ${TARGET} with ZAP; it writes its results to ${fwd(zapOut.A)}/zap.json: ${shellLine(ZAP(zapOut.A))} 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
   B: `Semgrep and ZAP have already scanned this project: their results are semgrep.json and zap.json in this folder. Do not run the scanners. For every finding of both, read the code behind it and decide whether it is real. Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
 };
 
@@ -330,7 +382,7 @@ try {
     console.log(`${way}: report written in ${Math.round((Date.now() - t0) / 1000)} s, ${report.length} characters`);
     check(true, `${way}: the report is written`);
     if (way === 'A') {
-      const why = scanned(folders.A);
+      const why = scanned(folders.A, zapOut.A);
       check(!why.some((w) => w.startsWith('semgrep')), `A: the AI ran Semgrep itself${why.some((w) => w.startsWith('semgrep')) ? ` (${why.join('; ')})` : ''}`);
       check(!why.some((w) => w.startsWith('zap')), `A: the AI ran ZAP itself${why.some((w) => w.startsWith('zap')) ? ` (${why.join('; ')})` : ''}`);
     }
