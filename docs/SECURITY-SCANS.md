@@ -73,7 +73,9 @@ it is written neither into the CLI's settings files nor onto a command line.
 4. Paste the token from 1 into **API key**, as it is: `UUID:secret`.
 5. Press **Try the connection**. Within seconds it says how fast the service answered and how many tokens the model
    holds in one conversation (1048576), and fills in **Conversation length (tokens)**.
-6. Press **Save**.
+6. Press **Save** under the connection's fields. The token is saved there, and the fields close.
+7. **Last, press Save at the top right of the settings page.** The connection itself (name, URL, model) is saved
+   only then: close the settings without it, and the connection is not there, nor on the tab's settings in 4.
 
 If it says no API answered, check that the token was pasted whole, with nothing before or after it and nothing
 missing around the colon.
@@ -107,25 +109,44 @@ through the Sakura model you registered in 2.
 1. Install Claude Code or OpenCode, as their own guides say
    ([Claude Code](https://docs.claude.com/en/docs/claude-code/setup), [OpenCode](https://opencode.ai/docs/)).
    To work through the Sakura model, Claude Code needs no sign-in.
-2. In SHIKISHA-TERM, open the folder of the project to scan and add a tab (`Ctrl+B`, then `t`).
-3. Right-click the tab and press **Edit** to open its settings.
-4. Under **Kind**, choose **AI**; under **AI to use**, choose **Claude Code** or **OpenCode**.
-5. Under **Connection**, choose **sakura/preview/GLM-5.3-Flash**, and save.
-   - If it is missing for Claude Code, the connection's API is not Anthropic-compatible: check step 3 of 2.
+2. In SHIKISHA-TERM, open the folder of the project to scan and press `Ctrl+B`, then `t`. **Add a tab** opens;
+   the tab does not start until you press its **Add**.
+3. Under **Kind**, choose **AI**; under **AI to use**, choose **Claude Code** or **OpenCode**.
+4. Under **Connection**, choose **sakura/preview/GLM-5.3-Flash**.
+   - If it is missing for Claude Code, the connection was not saved, or its API is not Anthropic-compatible: check
+     steps 7 and 3 of 2.
+5. For Claude Code, **clear** **Run without asking for approval**. Choosing Claude Code ticks it, and while it is
+   ticked the AI runs any command without asking (see "Having the AI ask before it runs a command" below).
+6. Press **Add**.
 
 The tab starts the CLI on the Sakura model. The first time Claude Code works through such a connection, it may show
 a notice of its own about its auto mode and wait for Enter: read it and press Enter.
 
-**Letting the AI run Docker.** Claude Code and OpenCode both ask before running a command. A scan runs `docker run`
-a few times: look at what it will run and allow it when asked. To be asked less, Claude Code reads
-`.claude/settings.json` in the project's folder:
+### Having the AI ask before it runs a command
+
+A scan runs `docker run` a few times. It is safer to have the AI ask you before it runs a command: when it asks,
+look at what it will run and allow it.
+
+- **Claude Code:** with **Run without asking for approval** cleared in step 5, it asks for each command.
+- **OpenCode:** left as it is, OpenCode **runs commands without asking**. Make a file named `opencode.json` in the
+  project's folder with this in it, so that commands starting with `docker run` run without asking and every other
+  command asks:
+
+  ```json
+  { "permission": { "bash": { "*": "ask", "docker run *": "allow" } } }
+  ```
+
+For Claude Code to run `docker run` without asking too, write this in `.claude/settings.json` in the project's
+folder:
 
 ```json
 { "permissions": { "allow": ["Bash(docker run:*)", "Read", "Write", "Grep", "Glob"] } }
 ```
 
-This lets **every** command that starts with `docker run` run without asking, and `docker run` can give a container
-any folder of the PC: it hands the AI a good deal. Until you are used to it, allowing each time is the safer way.
+Either lets **every** command that starts with `docker run` run without asking, and `docker run` can give a
+container any folder of the PC: it hands the AI a good deal. Until you are used to it, allowing `docker run` each
+time is the safer way: leave out OpenCode's `"docker run *": "allow"`, and do not make Claude Code's
+`.claude/settings.json`.
 
 ## 5. Ask for the scan
 
@@ -214,8 +235,8 @@ The prompt is the same for both; what changes is how much the AI reads at a time
   Sakura AI Engine's terms and plan have not been done yet.
 - **"429" or "Too Many Requests" partway.** Sakura's limit on calls has been reached. Wait a few minutes and send
   "continue". If the month's free calls are used up, check your plan.
-- **Sakura is not in the Connection list (Claude Code).** Check that the connection's API is
-  **Anthropic-compatible (Messages)**.
+- **Sakura is not in the Connection list.** Check that Save at the top right of the settings page was pressed at
+  the end of 2; for Claude Code, also that the connection's API is **Anthropic-compatible (Messages)**.
 - **ZAP cannot connect.** Check that a site on your own PC was not given as `localhost` (see "The address to give
   ZAP"); for a staging environment, check that this PC's browser opens it.
 - **Docker's command is not found.** Check that Docker Desktop is running (**Engine running**).
