@@ -73,13 +73,8 @@ fn main() {
     // release needs it -- a development build's is hundreds of megabytes
     if std::env::var("PROFILE").as_deref() == Ok("release")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-        && let Ok(out) = std::env::var("OUT_DIR")
+        && let Some(dir) = exe_dir()
     {
-        // (where the exe goes: see copy_beside_exe)
-        let mut dir = std::path::PathBuf::from(out);
-        for _ in 0..3 {
-            dir.pop();
-        }
         println!("cargo:rustc-link-arg-bin=SHIKISHA-TERM=/MAP:{}", dir.join("SHIKISHA-TERM.map").display());
     }
 
@@ -146,16 +141,10 @@ fn dist_patterns(section: &str) -> Vec<String> {
 /// `flat` places it at the exe's own level, with no folder around it. It exists
 /// for the things Windows only looks for beside the exe (conpty.dll)
 ///
-/// OUT_DIR is target/<profile>/build/<pkg>-<hash>/out, so three levels up is
-/// where the exe lives
 fn copy_beside_exe(pattern: &str, flat: bool) {
-    let Ok(out) = std::env::var("OUT_DIR") else {
+    let Some(dir) = exe_dir() else {
         return;
     };
-    let mut dir = std::path::PathBuf::from(out);
-    for _ in 0..3 {
-        dir.pop();
-    }
     let Some((dir_name, file_pat)) = pattern.rsplit_once('/') else {
         println!("cargo:warning=a dist.list line could not be read: {pattern}");
         return;
@@ -180,6 +169,22 @@ fn copy_beside_exe(pattern: &str, flat: bool) {
             println!("cargo:warning=could not place {name} from {dir_name}: {err}");
         }
     }
+}
+
+/// The folder the exe is written to: target/<profile>.
+///
+/// OUT_DIR is inside it, under `build`, but not always at the same depth.
+/// Cargo used to put it at build/<pkg>-<hash>/out and newer Cargo puts it at
+/// build/<pkg>/<hash>/out. Counting three levels up was right for the first
+/// only: on the newer Cargo in CI the map went to target/release/build, and
+/// the release's names step found no map (v0.32.0, 2026-12-04). So the folder
+/// is the one that holds the nearest `build` above OUT_DIR, whatever the depth
+fn exe_dir() -> Option<std::path::PathBuf> {
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR")?);
+    out.ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == "build"))
+        .and_then(|build| build.parent())
+        .map(|dir| dir.to_path_buf())
 }
 
 /// Matching against a pattern with a single `*` (`*.json`, `AUTOMATION*.md`).

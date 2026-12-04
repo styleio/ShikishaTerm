@@ -8,6 +8,8 @@ once it reaches its first tagged release.
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-04
+
 ### Added
 - **Security scans by the AI alone.** The security-scan guide starts with
   the simplest way, which needs neither Docker nor a scanner: the AI reads
@@ -16,6 +18,9 @@ once it reaches its first tagged release.
   of its screen.
 
 ### Fixed
+- **0.32.0 for Windows.** Its build put the names of the app's functions
+  in the wrong folder and stopped, so 0.32.0 came out for Linux only.
+  0.32.1 brings everything in 0.32.0 to Windows as well.
 - **A tab's connection chosen in the settings is saved.** Picking a
   connection for a Claude Code or OpenCode tab -- or taking it away -- in
   the settings, the Add a tab dialog among them, was lost on saving, and the
@@ -6497,7 +6502,8 @@ The first public release. It is pre-1.0 and evolving quickly. Highlights:
   forwarding, session logs, legacy encodings, IME input, and the mouse.
 - Interface localization (English base, Japanese complete; more welcome).
 
-[Unreleased]: https://github.com/styleio/ShikishaTerm/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/styleio/ShikishaTerm/compare/v0.32.1...HEAD
+[0.32.1]: https://github.com/styleio/ShikishaTerm/compare/v0.32.0...v0.32.1
 [0.32.0]: https://github.com/styleio/ShikishaTerm/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/styleio/ShikishaTerm/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/styleio/ShikishaTerm/compare/v0.30.0...v0.30.1
