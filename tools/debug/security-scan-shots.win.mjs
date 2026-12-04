@@ -98,6 +98,9 @@ const save = async (cdp, name, lang, clip) => {
   console.log(`  ${path.relative(ROOT, file)}`);
 };
 
+// What a run in progress has to undo; set while one is
+let putAway = null;
+
 async function take(lang) {
   console.log(`${lang}:`);
   const at = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-shots-'));
@@ -124,12 +127,18 @@ async function take(lang) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC|SHIKISHA|OPENCODE)/i.test(k)));
   Object.assign(env, { USERPROFILE: home, HOME: home, DISABLE_AUTOUPDATER: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0' });
   const ps = (...a) => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-At', instance, ...a], { env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  const sockets = [];
+  putAway = () => {
+    putAway = null;
+    for (const ws of sockets) try { ws.close(); } catch {}
+    ps('-Stop');
+    fs.rmSync(at, { recursive: true, force: true });
+  };
   const started = ps('-Work', work, '-Exe', exe, '-Config', config, '-Cdp', '0');
-  if (started.status !== 0) die('launch failed: ' + started.stdout + started.stderr);
+  if (started.status !== 0) { putAway(); die('launch failed: ' + started.stdout + started.stderr); }
   const pid = Number(/^pid=(\d+)/m.exec(started.stdout)?.[1]);
   const app = path.join(instance, 'app');
   const local = path.join(instance, 'localappdata');
-  const sockets = [];
   const fail = (why) => { throw new Error(why); };
   try {
     const until = async (test, what, ms = 30000) => {
@@ -262,16 +271,39 @@ async function take(lang) {
     await save(board, 'review', lang);
     console.log(`  (report: ${fs.readFileSync(report, 'utf8').length} characters)`);
   } finally {
-    for (const ws of sockets) try { ws.close(); } catch {}
-    ps('-Stop');
-    fs.rmSync(at, { recursive: true, force: true });
+    putAway?.();
   }
 }
 
+// One run at a time: the pictures show the same folders, and a second run
+// would empty them under the first one's AI
+const lock = path.join(SHOTS_ROOT, '.taking');
+fs.mkdirSync(SHOTS_ROOT, { recursive: true });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+for (;;) {
+  try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    const other = Number(fs.readFileSync(lock, 'utf8'));
+    if (other && alive(other)) { console.error(`another run (pid ${other}) is taking pictures in ${SHOTS_ROOT}`); process.exit(1); }
+    fs.rmSync(lock, { force: true });
+  }
+}
+// Stopped from outside (Ctrl+C, the window closed), the copy, its CLI and
+// its folders go as they do at the end of a run
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
+  process.on(sig, () => {
+    try { putAway?.(); } catch {}
+    process.exit(130);
+  });
+}
+process.on('exit', () => fs.rmSync(lock, { force: true }));
+
+let code = 0;
 try {
   for (const lang of LANGS) await take(lang);
+  console.log('done');
 } catch (e) {
   console.error(e.message);
-  process.exit(1);
+  code = 1;
 }
-console.log('done');
+process.exit(code);

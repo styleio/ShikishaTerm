@@ -108,6 +108,8 @@ through the Sakura model you registered in 2.
 1. Install Claude Code or OpenCode, as their own guides say
    ([Claude Code](https://docs.claude.com/en/docs/claude-code/setup), [OpenCode](https://opencode.ai/docs/)).
    To work through the Sakura model, Claude Code needs no sign-in.
+   Before making the tab, write the settings file of "Having the AI ask before it runs a command" below: the CLI
+   reads it only when it starts.
 2. In SHIKISHA-TERM, open the folder of the project to review and press `Ctrl+B`, then `t`. **Add a tab** opens;
    the tab does not start until you press its **Add**.
 3. Under **Kind**, choose **AI**; under **AI to use**, choose **Claude Code** or **OpenCode**.
@@ -129,20 +131,23 @@ It is safer to have the AI ask you before it runs a command: when it asks, look 
 
 - **Claude Code:** with **Run without asking for approval** cleared in step 5, Claude Code follows its own rules.
   Today its rule is "auto mode": it weighs each action, runs what is not risky and asks about or stops what is.
-  **To be asked before every command**, write this in `.claude/settings.json` in the project's folder (make the
+  **To be asked before commands**, write this in `.claude/settings.json` in the project's folder (make the
   folder if it is not there):
 
   ```json
   { "permissions": { "defaultMode": "default" } }
   ```
 
-  The name of the rule in force is shown at the bottom of the screen; `Shift+Tab` changes it.
+  Even so, Claude Code runs without asking the commands that only read files and the ones you have allowed.
 - **OpenCode:** left as it is, OpenCode **runs commands without asking**. Make a file named `opencode.json` in the
   project's folder with this in it, and it asks before every command:
 
   ```json
   { "permission": { "bash": "ask" } }
   ```
+
+Both CLIs read these files only when they start. If the tab is already there, close it once the file is written and
+add it again.
 
 ## 4. Have the AI alone review the code
 

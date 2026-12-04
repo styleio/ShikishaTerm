@@ -17575,6 +17575,9 @@ function launchCard(t, renamed) {
   cmdRow.append(el("label", {}, T["settings.tab.kind"]),
     choose({k:catOf(t.command)}, "k", far ? farKinds() : CAT_LIST, v => {
       setCommand(t, cmdInput, v === "ai" ? aiStartOf(t) : catStart(v));
+      // A connection is for the CLIs that can be pointed at one: kept on any
+      // other kind, it would stop the tab from starting
+      if (t.connection && !CONNECTION_CLIS.includes(headOf(t.command))) delete t.connection;
       // A tab made a browser starts with every control over its page on;
       // taking some away is the choice, not putting them there
       if (v === "browser" && !(t.nav && Object.values(t.nav).some(Boolean))) {
