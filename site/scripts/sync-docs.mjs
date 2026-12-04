@@ -4,7 +4,7 @@
 // あれは exe に include_str! で埋め込まれ、AIに渡す仕様書でもあるので、
 // サイト用にコピーを持つと必ず食い違う。ここで毎回作り直す。
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -27,6 +27,8 @@ const PAGES = [
   { src: "docs/PRIVACY.md", dest: "privacy.md", order: 4 },
   { src: "docs/AUTOMATION.ja.md", dest: "ja/automation.md", order: 2 },
   { src: "docs/PRIVACY.ja.md", dest: "ja/privacy.md", order: 4 },
+  { src: "docs/SECURITY-SCANS.md", dest: "security-scans.md", order: 5 },
+  { src: "docs/SECURITY-SCANS.ja.md", dest: "ja/security-scans.md", order: 5 },
 ];
 
 /** 1行目の `# 見出し` をページタイトルに使い、本文からは取り除く */
@@ -45,7 +47,7 @@ function firstParagraph(body) {
  * リポジトリ内への相対リンクはサイト上では壊れる。
  * サイトにも存在するページは相対リンクへ、それ以外は GitHub へ向ける。
  */
-function fixLinks(body, dest) {
+function fixLinks(body, src) {
   const onSite = new Map([
     ["docs/MANUAL.md", "/manual/"],
     ["docs/MANUAL.ja.md", "/ja/manual/"],
@@ -56,11 +58,17 @@ function fixLinks(body, dest) {
     ["docs/TRANSLATING.md", "/translating/"],
     ["docs/PRIVACY.md", "/privacy/"],
     ["docs/PRIVACY.ja.md", "/ja/privacy/"],
+    ["docs/SECURITY-SCANS.md", "/security-scans/"],
+    ["docs/SECURITY-SCANS.ja.md", "/ja/security-scans/"],
   ]);
   return body.replace(/\]\((?!https?:|#|\/)([^)]+)\)/g, (whole, href) => {
-    const clean = href.replace(/^\.\//, "");
-    if (onSite.has(clean)) return `](${onSite.get(clean)})`;
-    return `](${REPO_URL}/blob/main/${clean})`;
+    // A link is written from the page's own folder: SETTINGS.ja.md in docs/
+    // is docs/SETTINGS.ja.md. What follows a # is kept as it is
+    const [file, hash] = href.split("#");
+    const clean = posix.normalize(posix.join(posix.dirname(src), file));
+    const tail = hash === undefined ? "" : "#" + hash;
+    if (onSite.has(clean)) return `](${onSite.get(clean)}${tail})`;
+    return `](${REPO_URL}/blob/main/${clean}${tail})`;
   });
 }
 
@@ -93,7 +101,7 @@ for (const page of PAGES) {
       title: title ?? page.dest,
       description: firstParagraph(body),
       order: page.order,
-    }) + fixLinks(body, page.dest),
+    }) + fixLinks(body, page.src),
     "utf8"
   );
   console.log(`${page.src} -> src/content/docs/${page.dest}`);

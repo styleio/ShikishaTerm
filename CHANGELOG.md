@@ -24,7 +24,12 @@ once it reaches its first tagged release.
   gives prompts to paste for two ways round: the AI runs Semgrep and ZAP
   itself, or it judges results a CI job left behind -- each finding read
   against the code and set down as real or not, with its file and line --
-  and how to work through small and large code bases.
+  and how to work through small and large code bases. It is on the website
+  too (Security scans), step by step from issuing a Sakura AI Engine token,
+  through registering it and installing Docker, to the first report.
+- **OpenCode in a tab's list of AIs**, beside Claude Code and the rest, so it
+  can be chosen rather than typed. The Sakura AI Engine preset links to where
+  its token is issued.
 - **Anthropic-compatible and Responses connections.** An AI provider can now
   speak Anthropic's Messages API or OpenAI's Responses API as well as Chat
   Completions, for model tabs, `ai_text` and the rest. **Try the connection**
@@ -67,6 +72,9 @@ once it reaches its first tagged release.
   there.
 
 ### Fixed
+- **Links between the manual's pages on the website.** A link from one page
+  of docs/ to another led to a page that does not exist on GitHub; it now
+  leads to the page on the site, or to the file where it really is.
 - **A model's own allowance is on the usage row once any of it is used.**
   Claude's week for Fable alone runs out before the subscription's, and it
   reached the row only at 80% -- too late to choose another model in time.

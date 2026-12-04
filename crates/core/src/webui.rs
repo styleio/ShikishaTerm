@@ -7995,6 +7995,9 @@ const AI_CLIS = [
   {label:"Claude Code", cmd:"claude", check:"claude"},
   {label:"Codex CLI",   cmd:"codex",  check:"codex"},
   {label:"Gemini CLI",  cmd:"gemini", check:"gemini"},
+  // One of the two that can work through a model connection (CONNECTION_CLIS):
+  // offered here so that it can be chosen, not only typed
+  {label:"OpenCode",    cmd:"opencode", check:null},
   {label:"Aider",       cmd:"aider",  check:null},
 ];
 // Plain shells (the "Command" category): Windows' two, and Git Bash on a PC
@@ -11696,7 +11699,7 @@ const PROVIDER_PRESETS = [
   {label:"Cerebras", name:"cerebras", speaks:"chat", url:"https://api.cerebras.ai/v1",
    keys:"https://cloud.cerebras.ai"},
   {label:"さくらのAI Engine", name:"sakura", speaks:"chat", url:"https://api.ai.sakura.ad.jp/v1",
-   api:"messages", models:["preview/GLM-5.3-Flash"]},
+   api:"messages", models:["preview/GLM-5.3-Flash"], keys:"https://secure.sakura.ad.jp/ai/"},
   {label:"OpenRouter", name:"openrouter", speaks:"chat", url:"https://openrouter.ai/api/v1",
    keys:"https://openrouter.ai/keys"},
   {label:"Together AI", name:"together", speaks:"chat", url:"https://api.together.ai/v1",

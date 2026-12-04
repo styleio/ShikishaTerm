@@ -64,6 +64,7 @@ export default defineConfig({
         // 使うには他社製品 (Tailscale) の作業が挟まる。それを黙っていると
         // 「で、結局どうやるの」で止まる
         { label: "From your phone", link: "/phone/", translations: { ja: "スマホから使う" } },
+        { label: "Security scans", link: "/security-scans/", translations: { ja: "セキュリティ検査" } },
         { label: "Automation", link: "/automation/", translations: { ja: "自動化" } },
         { label: "Translating", link: "/translating/" },
         { label: "Privacy", link: "/privacy/", translations: { ja: "プライバシー" } },
