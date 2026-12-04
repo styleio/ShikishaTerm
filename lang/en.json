@@ -3825,7 +3825,7 @@
   "settings.providers.add_title": "Add a connection",
   "settings.providers.edit_title": "Edit a connection",
   "settings.providers.delete": "Delete this connection",
-  "settings.providers.saved": "Saved: {name}",
+  "settings.providers.listed": "{name} is on the list. Saving the settings keeps it",
   "settings.providers.no_url": "no URL set",
   "settings.providers.key_none": "no key",
   "settings.providers.wait_default": "{n}s (default)",

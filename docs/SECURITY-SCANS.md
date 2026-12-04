@@ -1,15 +1,24 @@
 # Security scans (SAST and DAST)
 
-How to have an AI look for vulnerabilities in your own product: **SAST** (static analysis), which reads the code,
-and **DAST** (dynamic analysis), which attacks the running site, both done in an AI tab of SHIKISHA-TERM.
+How to have an AI look for vulnerabilities in your own product. An AI tab of SHIKISHA-TERM can do it three ways:
 
-The AI runs Semgrep (a SAST tool) and ZAP (a DAST tool), reads the code behind every finding, decides which are
-real vulnerabilities and which are false alarms, and writes a report with the file, the line and the fix for each.
-Scanners report a great deal that *may* be a flaw; picking out what really needs fixing is the AI's part.
+| Way | What happens | What it needs |
+|---|---|---|
+| **The AI alone** (SAST) | The AI reads the code itself and looks for vulnerabilities | An AI tab |
+| **A: the AI runs the scanners** (SAST and DAST) | The AI runs Semgrep (a scanner for code) and ZAP (a scanner for a running site), and checks each finding against the code | An AI tab and Docker |
+| **B: the AI judges results already there** (SAST and DAST) | The AI judges, one by one, what Semgrep and ZAP found in a CI job | An AI tab and the scanners' results |
 
-This page takes the **Sakura AI Engine** model `preview/GLM-5.3-Flash` as its example and goes in order from
-issuing a token to the first report. The first time takes 30 minutes to an hour. With another service's model,
-or with Claude Code signed in as usual, the steps are the same: only 1 and 2 change.
+Every way ends in a report, `SECURITY-REPORT.md`: each real vulnerability with where it is (file and line), why it is
+real and how to fix it, then what looked risky but is not, each with why. **If this is your first time, start with the
+AI alone.** It needs neither Docker nor the scanners.
+
+This page takes the **Sakura AI Engine** model `preview/GLM-5.3-Flash` as its example and goes in order from issuing a
+token to the first report. The first time takes 20 to 30 minutes.
+
+**Why a Sakura AI Engine model.** Some AIs take a request about how to find a vulnerability, or about attack strings,
+for a request to help an attack, and refuse it. SHIKISHA-TERM can give Claude Code or OpenCode another brain: a model
+of an AI service you choose. When a scan stops at a refusal, change the model as this page does. Another service's
+model works the same way: only 1 and 2 change.
 
 ## First: scan only what is yours
 
@@ -20,7 +29,7 @@ to every page it finds. Where the site has a flaw, the attack really runs on it,
 - **Never at a production site, and never at anyone else's.** Attacking someone else's site is a crime.
 - Do not scan a staging environment that holds production data, such as your customers' personal data.
 
-Semgrep only reads files and is safe on any code you have.
+The AI alone and Semgrep only read files, and are safe on any code you have.
 
 ## The steps at a glance
 
@@ -28,9 +37,9 @@ Semgrep only reads files and is safe on any code you have.
 |---|---|---|
 | 1 | Issue an account token on the Sakura AI Engine | Sakura's control panel |
 | 2 | Register the token in SHIKISHA-TERM | SHIKISHA-TERM's settings |
-| 3 | Install Docker and fetch the scanners | This PC |
-| 4 | Install Claude Code or OpenCode and make an AI tab | This PC and SHIKISHA-TERM |
-| 5 | Ask for the scan | The AI tab |
+| 3 | Install Claude Code or OpenCode and make an AI tab | This PC and SHIKISHA-TERM |
+| 4 | Have the AI alone review the code | The AI tab |
+| 5 | (If you want them) install Docker and scan with Semgrep and ZAP | This PC and the AI tab |
 
 ## 1. Issue an account token on the Sakura AI Engine
 
@@ -65,17 +74,24 @@ more. If you mean to scan every day, check your plan.
 The token goes under **AI providers** in SHIKISHA-TERM's settings. It is kept encrypted and never shown again, and
 it is written neither into the CLI's settings files nor onto a command line.
 
-1. Open SHIKISHA-TERM's settings, choose **AI agents** in the list on the left, and open **AI providers**.
-2. Press **+ Add a connection**.
+1. Press the gear at the bottom of the left column to open the settings, and choose **AI agents** in the list on the
+   left. **AI providers** is further down.
+2. Press **+ Add a connection**. **Add a connection** opens.
 3. Under **Model to use**, choose **さくらのAI Engine** (Sakura AI Engine). The name (`sakura`), the endpoint URL
-   (`https://api.ai.sakura.ad.jp/v1`), the API (**Anthropic-compatible (Messages)**) and the model name
-   (`preview/GLM-5.3-Flash`) are filled in.
-4. Paste the token from 1 into **API key**, as it is: `UUID:secret`.
-5. Press **Try the connection**. Within seconds it says how fast the service answered and how many tokens the model
-   holds in one conversation (1048576), and fills in **Conversation length (tokens)**.
-6. Press **Save** under the connection's fields. The token is saved there, and the fields close.
-7. **Last, press Save at the top right of the settings page.** The connection itself (name, URL, model) is saved
-   only then: close the settings without it, and the connection is not there, nor on the tab's settings in 4.
+   (`https://api.ai.sakura.ad.jp/v1`), the model name (`preview/GLM-5.3-Flash`) and the API
+   (**Anthropic-compatible (Messages)**) are filled in.
+4. Paste the token from 1 into **API key**, as it is: `UUID:secret`. The field shows only dots.
+5. Press **Try the connection**. Within seconds each of the three APIs says "✓ answered in … ms", and
+   **Conversation length (tokens)** is filled with `1048576`.
+
+   ![Add a connection, with the Sakura AI Engine chosen, the API key pasted and Try the connection pressed](images/security-scans/provider.en.webp)
+
+6. Press **Save** at the bottom. The token is saved, the dialog closes, and `sakura` is on the list of AI providers.
+7. **Last, press Save at the top right of the settings page.** It carries a dot until you do. The connection itself
+   (name, URL, model) is saved only then: close the settings without it, and the connection is not there, nor on the
+   tab's settings in 3.
+
+   ![sakura on the list of AI providers, and a dot on Save at the top right](images/security-scans/saved.en.webp)
 
 If it says no API answered, check that the token was pasted whole, with nothing before or after it and nothing
 missing around the colon.
@@ -84,7 +100,81 @@ missing around the colon.
 URL, API key and model name yourself and press **Try the connection**: it finds which API the service speaks and
 fills in **API**. Claude Code needs a connection whose API is **Anthropic-compatible (Messages)**.
 
-## 3. Install Docker and fetch the scanners
+## 3. Make an AI tab
+
+The review is done by an AI CLI, **Claude Code** or **OpenCode**. SHIKISHA-TERM starts the one you choose working
+through the Sakura model you registered in 2.
+
+1. Install Claude Code or OpenCode, as their own guides say
+   ([Claude Code](https://docs.claude.com/en/docs/claude-code/setup), [OpenCode](https://opencode.ai/docs/)).
+   To work through the Sakura model, Claude Code needs no sign-in.
+2. In SHIKISHA-TERM, open the folder of the project to review and press `Ctrl+B`, then `t`. **Add a tab** opens;
+   the tab does not start until you press its **Add**.
+3. Under **Kind**, choose **AI**; under **AI to use**, choose **Claude Code** or **OpenCode**.
+4. Under **Connection**, choose **sakura/preview/GLM-5.3-Flash**.
+   - If it is missing, the connection was not saved, or — for Claude Code — its API is not Anthropic-compatible:
+     check steps 7 and 3 of 2.
+5. For Claude Code, **clear** **Run without asking for approval**. Choosing Claude Code ticks it, and while it is
+   ticked the AI runs any command without asking (see "Having the AI ask before it runs a command" below).
+6. Press **Add**.
+
+   ![Add a tab: Kind AI, AI to use Claude Code, Connection sakura/preview/GLM-5.3-Flash, Run without asking for approval cleared](images/security-scans/addtab.en.webp)
+
+The tab starts the CLI on the Sakura model. The first time Claude Code works through such a connection, it may show
+a notice of its own about its auto mode and wait for Enter: read it and press Enter.
+
+### Having the AI ask before it runs a command
+
+It is safer to have the AI ask you before it runs a command: when it asks, look at what it will run and allow it.
+
+- **Claude Code:** with **Run without asking for approval** cleared in step 5, Claude Code follows its own rules.
+  Today its rule is "auto mode": it weighs each action, runs what is not risky and asks about or stops what is.
+  **To be asked before every command**, write this in `.claude/settings.json` in the project's folder (make the
+  folder if it is not there):
+
+  ```json
+  { "permissions": { "defaultMode": "default" } }
+  ```
+
+  The name of the rule in force is shown at the bottom of the screen; `Shift+Tab` changes it.
+- **OpenCode:** left as it is, OpenCode **runs commands without asking**. Make a file named `opencode.json` in the
+  project's folder with this in it, and it asks before every command:
+
+  ```json
+  { "permission": { "bash": "ask" } }
+  ```
+
+## 4. Have the AI alone review the code
+
+Paste this into the AI tab and send it:
+
+```text
+Review this project's code for security vulnerabilities by reading it yourself. Do not run
+any program or command. Look at every place where input from outside (requests, files,
+environment variables, command-line arguments) reaches a database query, a shell command,
+HTML output, a file path, a redirect or deserialization, and at secrets, authentication,
+access control and cryptography. For each problem you find, read enough of the code around
+it to decide whether it can really be exploited. Write SECURITY-REPORT.md: each real
+vulnerability with its file:line, why it is real and how to fix it; then what looked risky
+but is not, each with why.
+```
+
+The AI reads the project's files one by one and follows each value that comes from outside (what a browser sends,
+for instance) to see whether it reaches a database query, a command or the HTML of a page as it is. It does nothing
+but read the files and write the report. If it asks whether it may create `SECURITY-REPORT.md`, choose **Yes**.
+
+A project of a few hundred lines takes a few minutes. When it is done, `SECURITY-REPORT.md` is in the project's
+folder.
+
+![The AI tab: Claude Code on the Sakura model has read the code and written its report](images/security-scans/review.en.webp)
+
+**How it differs from a scanner.** Reading for meaning, the AI finds kinds of vulnerability no scanner has a rule
+for, such as a missing permission check. It cannot promise to have missed nothing, though: for a project that
+matters, add the scanners of 5. Attacking a running site (DAST) is not something the AI alone does: that is ZAP, in 5.
+
+## 5. Scan with Semgrep and ZAP (A and B)
+
+### Install Docker and fetch the scanners
 
 Semgrep and ZAP run in **Docker**, which runs a tool inside a box of fixed contents (a container) instead of
 installing it on the PC: nothing of the scanners is installed, and removing them is easy.
@@ -101,54 +191,26 @@ installing it on the PC: nothing of the scanners is installed, and removing them
    docker pull zaproxy/zap-stable
    ```
 
-## 4. Make an AI tab
+A scan runs `docker run` a few times: look at what it will run and allow it when asked. To let `docker run` alone
+run without asking:
 
-The scan is done by an AI CLI, **Claude Code** or **OpenCode**. SHIKISHA-TERM starts the one you choose working
-through the Sakura model you registered in 2.
+- **Claude Code:** make `.claude/settings.json` in the project's folder this (beside the `defaultMode` of 3, in the
+  same `permissions`):
 
-1. Install Claude Code or OpenCode, as their own guides say
-   ([Claude Code](https://docs.claude.com/en/docs/claude-code/setup), [OpenCode](https://opencode.ai/docs/)).
-   To work through the Sakura model, Claude Code needs no sign-in.
-2. In SHIKISHA-TERM, open the folder of the project to scan and press `Ctrl+B`, then `t`. **Add a tab** opens;
-   the tab does not start until you press its **Add**.
-3. Under **Kind**, choose **AI**; under **AI to use**, choose **Claude Code** or **OpenCode**.
-4. Under **Connection**, choose **sakura/preview/GLM-5.3-Flash**.
-   - If it is missing for Claude Code, the connection was not saved, or its API is not Anthropic-compatible: check
-     steps 7 and 3 of 2.
-5. For Claude Code, **clear** **Run without asking for approval**. Choosing Claude Code ticks it, and while it is
-   ticked the AI runs any command without asking (see "Having the AI ask before it runs a command" below).
-6. Press **Add**.
+  ```json
+  { "permissions": { "defaultMode": "default", "allow": ["Bash(docker run:*)", "Read", "Write", "Grep", "Glob"] } }
+  ```
 
-The tab starts the CLI on the Sakura model. The first time Claude Code works through such a connection, it may show
-a notice of its own about its auto mode and wait for Enter: read it and press Enter.
-
-### Having the AI ask before it runs a command
-
-A scan runs `docker run` a few times. It is safer to have the AI ask you before it runs a command: when it asks,
-look at what it will run and allow it.
-
-- **Claude Code:** with **Run without asking for approval** cleared in step 5, it asks for each command.
-- **OpenCode:** left as it is, OpenCode **runs commands without asking**. Make a file named `opencode.json` in the
-  project's folder with this in it, so that commands starting with `docker run` run without asking and every other
-  command asks:
+- **OpenCode:** make `opencode.json` this, so that commands starting with `docker run` run without asking and every
+  other command asks:
 
   ```json
   { "permission": { "bash": { "*": "ask", "docker run *": "allow" } } }
   ```
 
-For Claude Code to run `docker run` without asking too, write this in `.claude/settings.json` in the project's
-folder:
-
-```json
-{ "permissions": { "allow": ["Bash(docker run:*)", "Read", "Write", "Grep", "Glob"] } }
-```
-
 Either lets **every** command that starts with `docker run` run without asking, and `docker run` can give a
-container any folder of the PC: it hands the AI a good deal. Until you are used to it, allowing `docker run` each
-time is the safer way: leave out OpenCode's `"docker run *": "allow"`, and do not make Claude Code's
-`.claude/settings.json`.
-
-## 5. Ask for the scan
+container any folder of the PC: it hands the AI a good deal. Until you are used to it, allowing each time is the
+safer way.
 
 ### A — the AI runs the scanners itself
 
@@ -169,8 +231,7 @@ folder's full path for PROJECT, written the way your shell and Docker need it.
 
 The AI runs Semgrep, then ZAP, which takes about ten minutes. When it is done, the project's folder holds:
 
-- `SECURITY-REPORT.md` — the report: each real vulnerability with where it is (`file:line`), why it is real and how
-  to fix it, then the findings judged not real, each with why.
+- `SECURITY-REPORT.md` — the report.
 - `semgrep.json` and `zap.json` — what each scanner found, as it found it.
 
 **The address to give ZAP.** A staging environment on the network is its usual address. For **a site running on
@@ -200,18 +261,19 @@ docker run --rm -v "${PWD}:/src" semgrep/semgrep semgrep scan --config auto --me
 docker run --rm -v "${PWD}:/zap/wrk:rw" zaproxy/zap-stable zap-full-scan.py -t STAGING_URL -m 5 -J zap.json -I
 ```
 
-### Every night, by itself
+## Every night, by itself
 
-Under **Settings → Scheduled prompts**, have B's prompt sent to that AI tab at a set time every night, after the CI
-job has finished. The report is there in the morning.
+Under **Settings → Scheduled prompts**, have the prompt of 4 or of B sent to that AI tab at a set time every night —
+for B, after the CI job has finished. The report is there in the morning.
 
 ## Reading the report
 
-A scanner reports what *may* be a flaw; the report says which are. Expect it to set aside, for instance, a missing
-security header on a page that serves no HTML, or MD5 used for something that is not security, such as a cache tag.
+The first part of the report is what it judged real; the second, what looked risky but is not. Expect it to set
+aside, for instance, a missing security header on a page that serves no HTML, or MD5 used for something that is not
+security, such as a cache tag.
 
-The AI can be wrong. Before closing a finding, read the reason it gives and check it against the code: the reason
-says what to check.
+The AI can be wrong. Before fixing or closing a finding, read the reason it gives and check it against the code:
+the reason says what to check.
 
 ## Small and large code bases
 
@@ -221,11 +283,13 @@ The prompt is the same for both; what changes is how much the AI reads at a time
   needed.
 - **Large** (a monorepo, hundreds of findings):
   - **Set the conversation length.** With **Conversation length (tokens)** filled in by **Try the connection** in 2,
-    Claude Code and OpenCode fold a long scan up before the conversation runs out.
-  - **Have it read the results in parts.** End the prompt with *"Group the findings by file and work through one
-    group at a time, adding to the report as you go."* The AI then reads the JSON a slice at a time.
-  - **Scan what changed.** For a pull request, add `--baseline-commit origin/main` to Semgrep: it reports only what
-    is new against that branch.
+    Claude Code and OpenCode fold a long review up before the conversation runs out.
+  - **Have it go a part at a time.** End the prompt with *"Work through one folder (or one group of findings) at a
+    time, adding to the report as you go."* The AI then reads a part at a time and adds to the report as it goes.
+  - **Review what changed.** For a pull request, add `--baseline-commit origin/main` to Semgrep: it reports only what
+    is new against that branch. For the AI alone, end the prompt with the files that changed, such as *"Review only
+    these files: src/api/orders.py, src/web/search.py."* `git diff --name-only origin/main`, run in a terminal tab,
+    lists them.
   - **Split it across tabs.** One AI tab per part of the repository (`/src/api`, `/src/web`), each with the same
     prompt in its own folder, run side by side.
 
@@ -237,6 +301,8 @@ The prompt is the same for both; what changes is how much the AI reads at a time
   "continue". If the month's free calls are used up, check your plan.
 - **Sakura is not in the Connection list.** Check that Save at the top right of the settings page was pressed at
   the end of 2; for Claude Code, also that the connection's API is **Anthropic-compatible (Messages)**.
+- **The AI refuses the request.** Check that the tab's connection is the Sakura model. With no connection, the CLI
+  works on the model of the service it is signed in to.
 - **ZAP cannot connect.** Check that a site on your own PC was not given as `localhost` (see "The address to give
-  ZAP"); for a staging environment, check that this PC's browser opens it.
+  ZAP" in 5); for a staging environment, check that this PC's browser opens it.
 - **Docker's command is not found.** Check that Docker Desktop is running (**Engine running**).

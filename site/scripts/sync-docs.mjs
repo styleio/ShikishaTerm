@@ -3,7 +3,7 @@
 // 情報源は必ずリポジトリの docs/ 側ひとつだけにする。
 // あれは exe に include_str! で埋め込まれ、AIに渡す仕様書でもあるので、
 // サイト用にコピーを持つと必ず食い違う。ここで毎回作り直す。
-import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,6 +68,8 @@ function fixLinks(body, src) {
     const clean = posix.normalize(posix.join(posix.dirname(src), file));
     const tail = hash === undefined ? "" : "#" + hash;
     if (onSite.has(clean)) return `](${onSite.get(clean)}${tail})`;
+    // A picture of docs/images is served by the site itself (copied below)
+    if (clean.startsWith("docs/images/")) return `](/docs-images/${clean.slice("docs/images/".length)})`;
     return `](${REPO_URL}/blob/main/${clean}${tail})`;
   });
 }
@@ -106,3 +108,9 @@ for (const page of PAGES) {
   );
   console.log(`${page.src} -> src/content/docs/${page.dest}`);
 }
+
+// The pictures the pages show, made afresh as the pages are
+const images = join(here, "..", "public", "docs-images");
+await rm(images, { recursive: true, force: true });
+await cp(join(repo, "docs", "images"), images, { recursive: true });
+console.log("docs/images -> public/docs-images");

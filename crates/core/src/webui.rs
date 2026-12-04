@@ -12003,7 +12003,7 @@ function providerDialog(name, redraw, saved) {
       it.api_key = "@" + sk;
     }
     refreshSave(); shut(); redraw();
-    toast(fill(T["settings.providers.saved"], {name: n}));
+    toast(fill(T["settings.providers.listed"], {name: n}));
     if (saved) saved(n);
   });
   recheck();
@@ -19040,7 +19040,7 @@ function readFolders(desk, w) {
 // there itself: the arrangement of a split, a conversation to resume, the
 // answers the app keeps per tab -- is the line's own and goes back as it came
 const TAB_KEYS_SHOWN = new Set(["name", "id", "uid", "command", "profile", "automation", "lua",
-  "git_account", "ai_account", "browser_profile", "private", "user_agent", ...WORDS_KEYS, "locked", "auto_restart",
+  "git_account", "ai_account", "connection", "browser_profile", "private", "user_agent", ...WORDS_KEYS, "locked", "auto_restart",
   "encoding", "scrollback", "log", "notify_on_done", "notify_reply", "notify_ask", "nav", "server", "ask",
   "restore_conversation", "children"]);
 
@@ -19052,6 +19052,7 @@ function flatten(tabs, depth, group, out) {
                profile: t.profile || "", automation: t.automation || t.lua || "",
                git_account: t.git_account || "",
                ai_account: t.ai_account || "",
+               connection: t.connection || "",
                browser_profile: t.browser_profile || "", private: !!t.private,
                user_agent: t.user_agent || "",
                choose_model: t.choose_model || "", words_model: t.words_model || "",
@@ -19082,6 +19083,7 @@ function nest(flat) {
     if (f.automation) node.automation = f.automation;
     if ((f.git_account || "").trim()) node.git_account = f.git_account.trim();
     if ((f.ai_account || "").trim()) node.ai_account = f.ai_account.trim();
+    if ((f.connection || "").trim()) node.connection = f.connection.trim();
     if (f.browser_profile) node.browser_profile = f.browser_profile;
     if (f.private) node.private = true;
     if (f.user_agent) node.user_agent = f.user_agent;
@@ -22206,6 +22208,43 @@ for (const crypto of [webcrypto, {{getRandomValues: b => webcrypto.getRandomValu
         match std::process::Command::new("node").arg("-e").arg(script).output() {
             Ok(done) => assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr)),
             Err(e) => eprintln!("node is missing, so the identity check did not run ({e}). It runs in CI"),
+        }
+    }
+
+    /// What a tab's form chose is what is saved: read from the file into the
+    /// page's flat list and written back, a connection picked on the page is
+    /// kept, one taken away is gone, and keys the page never shows come back
+    /// as they were
+    #[test]
+    fn a_tab_saved_from_the_page_keeps_what_was_chosen_on_it() {
+        let from = PAGE.find("const TAB_KEYS_SHOWN").expect("the keys the page writes back");
+        let to = PAGE[from..].find("\nfunction nest(").map(|at| from + at).expect("nest");
+        let end = PAGE[to..].find("\n}\n").map(|at| to + at + 3).unwrap();
+        let source = serde_json::to_string(&format!(
+            "const WORDS_KEYS = [\"choose_model\", \"words_model\"]; const NAV_PARTS = [];\n{}\n({{flatten, nest}})",
+            &PAGE[from..end]
+        ))
+        .unwrap();
+        let script = format!(r#"
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const {{flatten, nest}} = vm.runInNewContext({source});
+// Picked on the page
+const fresh = flatten([{{name: 'scan', command: 'claude'}}], 0, 0, []);
+fresh[0].connection = 'sakura/preview/GLM-5.3-Flash';
+assert.equal(nest(fresh)[0].connection, 'sakura/preview/GLM-5.3-Flash');
+// Read from the file, changed and taken away on the page
+const read = flatten([{{name: 'scan', command: 'claude', connection: 'old/model', split: {{at: 2}}}}], 0, 0, []);
+read[0].connection = 'new/model';
+assert.equal(nest(read)[0].connection, 'new/model');
+delete read[0].connection;
+const gone = nest(read)[0];
+assert.ok(!('connection' in gone), JSON.stringify(gone));
+assert.deepEqual(gone.split, {{at: 2}});
+"#);
+        match std::process::Command::new("node").arg("-e").arg(script).output() {
+            Ok(done) => assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr)),
+            Err(e) => eprintln!("node is missing, so the round trip did not run ({e}). It runs in CI"),
         }
     }
 

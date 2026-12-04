@@ -543,7 +543,7 @@ on the PC are the exception: they come before the tab's, as the CLI's own rules 
 Code works through a connection whose API is **Anthropic-compatible**; OpenCode through any
 of the three. A connection is for tabs on this PC: the key is not sent to a server.
 
-To have such a tab run security scanners and judge what they find, see
+To have such a tab read the code for vulnerabilities, or run security scanners and judge what they find, see
 [Security scans with an AI tab](SECURITY-SCANS.md).
 
 ### Tokens and cost

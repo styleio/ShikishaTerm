@@ -8,6 +8,21 @@ once it reaches its first tagged release.
 
 ## [Unreleased]
 
+### Added
+- **Security scans by the AI alone.** The security-scan guide starts with
+  the simplest way, which needs neither Docker nor a scanner: the AI reads
+  the code itself and writes the report. Each step of the guide, from
+  registering a Sakura AI Engine token to the finished review, has a picture
+  of its screen.
+
+### Fixed
+- **A tab's connection chosen in the settings is saved.** Picking a
+  connection for a Claude Code or OpenCode tab -- or taking it away -- in
+  the settings, the Add a tab dialog among them, was lost on saving, and the
+  tab went on as the CLI is signed in.
+- **Adding an AI provider says it is kept once the settings are saved,**
+  rather than that it is saved while the settings still wait for their Save.
+
 ## [0.32.0] - 2026-12-04
 
 ### Added

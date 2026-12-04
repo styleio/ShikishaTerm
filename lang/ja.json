@@ -3815,7 +3815,7 @@
   "settings.providers.add_title": "接続先の追加",
   "settings.providers.edit_title": "接続先の編集",
   "settings.providers.delete": "この接続先を削除",
-  "settings.providers.saved": "保存しました: {name}",
+  "settings.providers.listed": "{name} を一覧に入れました。設定を保存すると確定します",
   "settings.providers.no_url": "URL未設定",
   "settings.providers.key_none": "キー未設定",
   "settings.providers.wait_default": "既定 {n}s",

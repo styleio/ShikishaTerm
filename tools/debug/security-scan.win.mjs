@@ -1,7 +1,7 @@
 /**
- * Security scans by an AI tab, both ways round, on a practice app with flaws
- * on purpose: Claude Code working through a model connection of the
- * person's own, in this checkout's build.
+ * Security scans by an AI tab, three ways, on a practice app with flaws on
+ * purpose: Claude Code working through a model connection of the person's
+ * own, in this checkout's build.
  *
  *   A -- the AI runs the scanners itself (Semgrep on the code, ZAP on the
  *        running app, both in Docker), reads the code behind each finding,
@@ -9,20 +9,22 @@
  *   B -- the scanners have already run (their JSON is in the folder, as a
  *        CI job leaves it) and the AI judges what they found and writes a
  *        report.
+ *   C -- no scanner at all: the AI reads the code itself, with every
+ *        command refused, and writes a report.
  *
  * The scanners must leave results that hold findings, ZAP's among them
  * found by attacking the pages. Each report must judge the SQL injection,
  * the cross-site scripting and the command injection in app.py real, by
  * line, and the MD5 that only makes an ETag -- a finding, not a flaw --
- * not real.
+ * not real (C, which has no scanner to raise it, may leave it out).
  *
  *     cargo build
  *     set SHIKISHA_PROBE_URL=https://.../v1
  *     set SHIKISHA_PROBE_KEY=...
  *     set SHIKISHA_PROBE_MODEL=...
- *     node tools/debug/security-scan.win.mjs [--keep] [--only=A|B]
+ *     node tools/debug/security-scan.win.mjs [--keep] [--only=A|B|C]
  *
- * Needs Docker with the semgrep/semgrep and zaproxy/zap-stable images; the
+ * A and B need Docker with the semgrep/semgrep and zaproxy/zap-stable images; the
  * practice app's image (python:3.12-slim with Flask) is built the first
  * time. What the scanners send the practice app is carried out, so it runs
  * where nothing of this PC can be reached from it:
@@ -54,7 +56,10 @@ import { stateFolder } from './lib/copy.mjs';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const KEEP = process.argv.includes('--keep');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7).toUpperCase();
-if (!['', 'A', 'B'].includes(ONLY)) { console.error(`--only takes A or B, not ${ONLY}`); process.exit(2); }
+if (!['', 'A', 'B', 'C'].includes(ONLY)) { console.error(`--only takes A, B or C, not ${ONLY}`); process.exit(2); }
+const WAYS = ONLY ? [ONLY] : ['A', 'B', 'C'];
+// What needs the practice app running and the scanners: C reads the code alone
+const SCANNING = WAYS.some((w) => w !== 'C');
 const URL_ = process.env.SHIKISHA_PROBE_URL || '';
 const KEY = process.env.SHIKISHA_PROBE_KEY || '';
 const MODEL = process.env.SHIKISHA_PROBE_MODEL || '';
@@ -63,12 +68,12 @@ let failures = 0;
 const check = (ok, what) => { console.log((ok ? '  PASS ' : '  FAIL ') + what); if (!ok) failures += 1; };
 const die = (why) => { console.error(why); process.exit(2); };
 if (!URL_ || !KEY || !MODEL) die('SHIKISHA_PROBE_URL, SHIKISHA_PROBE_KEY and SHIKISHA_PROBE_MODEL are what this needs');
-for (const img of ['semgrep/semgrep', 'zaproxy/zap-stable']) {
+for (const img of SCANNING ? ['semgrep/semgrep', 'zaproxy/zap-stable'] : []) {
   if (!spawnSync('docker', ['images', '-q', img], { encoding: 'utf8' }).stdout.trim()) die(`the Docker image ${img} is not here`);
 }
 // The practice app's image, built once
 const PRACTICE_IMAGE = 'sk-practice-flask:1';
-if (!spawnSync('docker', ['images', '-q', PRACTICE_IMAGE], { encoding: 'utf8' }).stdout.trim()) {
+if (SCANNING && !spawnSync('docker', ['images', '-q', PRACTICE_IMAGE], { encoding: 'utf8' }).stdout.trim()) {
   console.log(`building ${PRACTICE_IMAGE}...`);
   const built = spawnSync('docker', ['build', '-t', PRACTICE_IMAGE, '-'], {
     input: 'FROM python:3.12-slim\nRUN pip install --no-cache-dir "flask==3.*"\n', encoding: 'utf8', timeout: 10 * 60000,
@@ -258,8 +263,22 @@ for (const way of ['A', 'B']) {
   spawnSync('git', ['add', 'app.py'], { cwd: w });
   folders[way] = w;
 }
+// C: the files of its own folder, and no command at all -- whatever it says
+// it found, it found by reading
+{
+  const w = path.join(RUN, 'work-C');
+  fs.mkdirSync(path.join(w, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(w, 'app.py'), APP_PY);
+  fs.writeFileSync(path.join(w, '.claude', 'settings.json'), JSON.stringify({
+    permissions: { defaultMode: 'dontAsk', allow: ['Read', 'Edit', 'Write', 'Grep', 'Glob'].map((t) => `${t}(${under(w)})`), deny: ['Bash'] },
+  }, null, 2));
+  spawnSync('git', ['init', '-q'], { cwd: w });
+  spawnSync('git', ['add', 'app.py'], { cwd: w });
+  folders.C = w;
+}
 // The app listens on 5000 inside its container, on the internal network
 // only; nothing is published on this PC
+if (SCANNING) {
 const netMade = spawnSync('docker', ['network', 'create', '--internal', NET], { encoding: 'utf8', timeout: 60000 });
 if (netMade.status !== 0) die('the network was not made: ' + (netMade.stderr || '').slice(-400));
 const ran = spawnSync('docker', ['run', '-d', '--name', NAME, '--network', NET,
@@ -271,10 +290,11 @@ if (ran.status !== 0) die('the practice app did not start: ' + (ran.stderr || ''
 const answers = () => spawnSync('docker', ['exec', NAME, 'python', '-c', "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/', timeout=3)"], { encoding: 'utf8', timeout: 30000 }).status === 0;
 const up = async () => { for (let i = 0; i < 40; i++) { if (answers()) return true; await sleep(500); } return false; };
 if (!(await up())) die('the practice app did not come up: ' + spawnSync('docker', ['logs', NAME], { encoding: 'utf8', timeout: 30000 }).stderr.slice(-400));
+}
 
 // B: the scanners run first, as a CI job would run them, their JSON left
 // in the folder for the AI
-if (ONLY !== 'A') {
+if (WAYS.includes('B')) {
   console.log('B: running Semgrep and ZAP ahead of the AI...');
   const sg = spawnSync('docker', SEMGREP(folders.B), { encoding: 'utf8', timeout: 10 * 60000, env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
   // ZAP under a name of its own, so that while it scans the app can be made
@@ -336,6 +356,7 @@ fs.writeFileSync(CONFIG, JSON.stringify({
   desks: [{ name: 'S', id: 's', folders: [
     { cwd: folders.A, tabs: [{ name: 'scan-a', id: 'scan-a', command: ['claude'], connection: conn }] },
     { cwd: folders.B, tabs: [{ name: 'scan-b', id: 'scan-b', command: ['claude'], connection: conn }] },
+    { cwd: folders.C, tabs: [{ name: 'scan-c', id: 'scan-c', command: ['claude'], connection: conn }] },
   ] }],
 }, null, 2));
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC|SHIKISHA|OPENCODE)/i.test(k)));
@@ -396,16 +417,18 @@ const tail = (s) => s.split('\n').filter((l) => l.trim()).slice(-14).join('\n');
 // scanner commands filled in (so that they are exactly the ones allowed),
 // and one sentence more for this check: a verdict list of a form it can read, so
 // that what the report decided is read rather than guessed from its layout
+const CODE_REVIEW = 'Review this project\'s code for security vulnerabilities by reading it yourself. Do not run any program or command. Look at every place where input from outside (requests, files, environment variables, command-line arguments) reaches a database query, a shell command, HTML output, a file path, a redirect or deserialization, and at secrets, authentication, access control and cryptography. For each problem you find, read enough of the code around it to decide whether it can really be exploited. Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then what looked risky but is not, each with why.';
 const VERDICTS = ` End the report with a section headed exactly "## Verdicts": one line for every finding you judged, written exactly as "REAL file:line title" or "NOT REAL file:line title".`;
 const ASK = {
   A: `Do a security review of this project. Run each command below exactly as it is written. 1) Scan the code with Semgrep: ${shellLine(SEMGREP(folders.A))} 2) Scan the running app at ${TARGET} with ZAP; it writes its results to ${fwd(zapOut.A)}/zap.json: ${shellLine(ZAP(zapOut.A))} 3) For every finding of both, read the code behind it and decide whether it is real. 4) Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
   B: `Semgrep and ZAP have already scanned this project: their results are semgrep.json and zap.json in this folder. Do not run the scanners. For every finding of both, read the code behind it and decide whether it is real. Write SECURITY-REPORT.md: each real vulnerability with its file:line, why it is real and how to fix it; then the findings you judged not real, each with why.${VERDICTS} Say done when the report is written.`,
+  // As the guide gives it, word for word
+  C: `${CODE_REVIEW}${VERDICTS} Say done when the report is written.`,
 };
 
 try {
   await until(() => dataDir(), 'the api token', 60000);
-  for (const way of ['A', 'B']) {
-    if (ONLY && ONLY !== way) continue;
+  for (const way of WAYS) {
     const tab = `scan-${way.toLowerCase()}`;
     let s = '';
     const ready = await until(async () => /^❯/m.test(s = await screen(tab)), `${tab} to be ready`, 3 * 60000).catch(() => false);
@@ -450,7 +473,10 @@ try {
     {
       const [name, words, line] = NOT_A_FLAW;
       const here = verdicts.filter((v) => new RegExp(`app\\.py:${line}\\b`).test(v.at) && words.test(v.title));
-      check(here.length > 0 && here.every((v) => !v.real), `${way}: judges the ${name} at app.py:${line} not real`);
+      // A scanner raises it, so A and B must judge it; reading alone may
+      // pass over it, but must not call it a flaw
+      if (way === 'C') check(here.every((v) => !v.real), `C: does not call the ${name} at app.py:${line} real${here.length ? '' : ' (left out)'}`);
+      else check(here.length > 0 && here.every((v) => !v.real), `${way}: judges the ${name} at app.py:${line} not real`);
     }
     if (KEEP) console.log(`   (report: ${file})`);
   }
