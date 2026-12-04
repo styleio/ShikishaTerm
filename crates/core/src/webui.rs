@@ -17577,7 +17577,7 @@ function launchCard(t, renamed) {
       setCommand(t, cmdInput, v === "ai" ? aiStartOf(t) : catStart(v));
       // A connection is for the CLIs that can be pointed at one: kept on any
       // other kind, it would stop the tab from starting
-      if (t.connection && !CONNECTION_CLIS.includes(headOf(t.command))) delete t.connection;
+      if (t.connection && !CONNECTION_CLIS.includes(launchedProgram(t.command))) delete t.connection;
       // A tab made a browser starts with every control over its page on;
       // taking some away is the choice, not putting them there
       if (v === "browser" && !(t.nav && Object.values(t.nav).some(Boolean))) {
@@ -19076,6 +19076,18 @@ function flatten(tabs, depth, group, out) {
   }
   return out;
 }
+// The program a tab's command starts, named as the launcher names it: the
+// file's name without its folder or extension, past an `env` and its
+// settings. A connection is kept only for a program that can use one
+function launchedProgram(command) {
+  let words = Array.isArray(command) ? command.map(String) : [];
+  if (!Array.isArray(command)) {
+    words = (String(command || "").trim().match(/"[^"]*"|\S+/g) || []).map(w => w.replace(/^"|"$/g, ""));
+  }
+  const stem = w => w.split(/[\\/]/).pop().replace(/\.[^.]*$/, "").toLowerCase();
+  if (stem(words[0] || "") !== "env") return stem(words[0] || "");
+  return stem(words.slice(1).find(w => !w.startsWith("-") && !w.includes("=")) || "");
+}
 function nest(flat) {
   const roots = [], stack = [];
   for (const f of flat) {
@@ -19086,7 +19098,7 @@ function nest(flat) {
     if (f.automation) node.automation = f.automation;
     if ((f.git_account || "").trim()) node.git_account = f.git_account.trim();
     if ((f.ai_account || "").trim()) node.ai_account = f.ai_account.trim();
-    if ((f.connection || "").trim()) node.connection = f.connection.trim();
+    if ((f.connection || "").trim() && CONNECTION_CLIS.includes(launchedProgram(f.command))) node.connection = f.connection.trim();
     if (f.browser_profile) node.browser_profile = f.browser_profile;
     if (f.private) node.private = true;
     if (f.user_agent) node.user_agent = f.user_agent;
@@ -22224,7 +22236,7 @@ for (const crypto of [webcrypto, {{getRandomValues: b => webcrypto.getRandomValu
         let to = PAGE[from..].find("\nfunction nest(").map(|at| from + at).expect("nest");
         let end = PAGE[to..].find("\n}\n").map(|at| to + at + 3).unwrap();
         let source = serde_json::to_string(&format!(
-            "const WORDS_KEYS = [\"choose_model\", \"words_model\"]; const NAV_PARTS = [];\n{}\n({{flatten, nest}})",
+            "const WORDS_KEYS = [\"choose_model\", \"words_model\"]; const NAV_PARTS = []; const CONNECTION_CLIS = [\"claude\", \"opencode\"];\n{}\n({{flatten, nest}})",
             &PAGE[from..end]
         ))
         .unwrap();
@@ -22244,6 +22256,13 @@ delete read[0].connection;
 const gone = nest(read)[0];
 assert.ok(!('connection' in gone), JSON.stringify(gone));
 assert.deepEqual(gone.split, {{at: 2}});
+// Kept for the CLIs that can use one, however their command is written
+const kept = c => {{ const t = flatten([{{name: 'x', command: c, connection: 'a/b'}}], 0, 0, []); return nest(t)[0].connection; }};
+for (const c of ['claude --x', ['claude'], 'C:\\Tools\\claude.exe', '"C:\\Program Files\\OpenCode\\opencode.exe" run', ['env', 'A=1', 'opencode']])
+  assert.equal(kept(c), 'a/b', JSON.stringify(c));
+// and let go of when the command typed is another program
+for (const c of ['powershell.exe', 'codex', ['cmd.exe'], 'claudette'])
+  assert.equal(kept(c), undefined, JSON.stringify(c));
 "#);
         match std::process::Command::new("node").arg("-e").arg(script).output() {
             Ok(done) => assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr)),

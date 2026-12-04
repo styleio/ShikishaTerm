@@ -19,9 +19,9 @@ once it reaches its first tagged release.
 - **A tab's connection chosen in the settings is saved.** Picking a
   connection for a Claude Code or OpenCode tab -- or taking it away -- in
   the settings, the Add a tab dialog among them, was lost on saving, and the
-  tab went on as the CLI is signed in. A tab whose kind is changed from an
-  AI to anything else lets go of its connection, rather than keeping one
-  that stops it from starting.
+  tab went on as the CLI is signed in. A tab made to start another program --
+  by its kind or by its command typed anew -- lets go of its connection,
+  rather than keeping one that stops it from starting.
 - **Adding an AI provider says it is kept once the settings are saved,**
   rather than that it is saved while the settings still wait for their Save.
 

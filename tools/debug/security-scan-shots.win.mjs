@@ -276,18 +276,22 @@ async function take(lang) {
 }
 
 // One run at a time: the pictures show the same folders, and a second run
-// would empty them under the first one's AI
-const lock = path.join(SHOTS_ROOT, '.taking');
-fs.mkdirSync(SHOTS_ROOT, { recursive: true });
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-for (;;) {
-  try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-    const other = Number(fs.readFileSync(lock, 'utf8'));
-    if (other && alive(other)) { console.error(`another run (pid ${other}) is taking pictures in ${SHOTS_ROOT}`); process.exit(1); }
-    fs.rmSync(lock, { force: true });
-  }
-}
+// would empty them under the first one's AI. The lock is a port on this PC's
+// loopback, picked from SHOTS_ROOT: taking it is one step the system does for
+// one process only, and it is let go of however the run ends, so there is no
+// lock left behind to clear and no race in clearing one
+const lockPort = 20000 + [...path.resolve(SHOTS_ROOT).toLowerCase()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 20000;
+const lock = net.createServer();
+await new Promise((ok) => {
+  lock.once('error', (e) => {
+    console.error(e.code === 'EADDRINUSE'
+      ? `another run is taking pictures in ${SHOTS_ROOT} (it holds 127.0.0.1:${lockPort})`
+      : `cannot take the lock 127.0.0.1:${lockPort}: ${e.message}`);
+    process.exit(1);
+  });
+  lock.listen({ port: lockPort, host: '127.0.0.1', exclusive: true }, ok);
+});
+lock.unref();
 // Stopped from outside (Ctrl+C, the window closed), the copy, its CLI and
 // its folders go as they do at the end of a run
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
@@ -296,7 +300,6 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
     process.exit(130);
   });
 }
-process.on('exit', () => fs.rmSync(lock, { force: true }));
 
 let code = 0;
 try {
