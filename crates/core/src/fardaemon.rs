@@ -2239,10 +2239,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         // Three terminals, one of each: ends with its app (after the short
-        // while a dropped line gets), kept for 4 seconds, kept for good
+        // while a dropped line gets), kept for 8 seconds, kept for good.
+        // Each look opens a line of its own, which takes a while on a slow
+        // runner: 4 seconds left too little room on either side (an Intel
+        // Mac runner looked after it had ended, 2026-12-04)
         let mut pc = App::open(&run);
         let mut ids = Vec::new();
-        for (n, away) in [json!("stop"), json!({ "seconds": 4 }), json!("always")].into_iter().enumerate() {
+        for (n, away) in [json!("stop"), json!({ "seconds": 8 }), json!("always")].into_iter().enumerate() {
             term(&mut pc, json!({ "do": "open", "ref": n + 1, "tab": format!("t{n}"), "rows": 24, "cols": 80,
                 "then": "exec cat", "away": away }));
             let opened = term_said(&mut pc, |m| m["did"] == "opened").expect("not opened");
@@ -2267,7 +2270,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2500));
         assert_eq!(alive(ids[0].0, "t0"), "ended", "kept after its app went for good");
         assert_eq!(alive(ids[1].0, "t1"), "running", "the one kept for a while was not kept");
-        std::thread::sleep(Duration::from_millis(3500));
+        std::thread::sleep(Duration::from_millis(6000));
         assert_eq!(alive(ids[1].0, "t1"), "ended", "kept past the time it was to be kept for");
         assert_eq!(alive(ids[2].0, "t2"), "running", "the one kept for good was ended");
         // With nobody connected, the resident process stays while one is
