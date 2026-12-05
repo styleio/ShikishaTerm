@@ -28269,8 +28269,18 @@ function grip(vertical, key, unit, target) {
 // when they do not, the shorter keeps all of itself up to half the room and the
 // longer scrolls in the rest -- so one staged file is not pressed down to a
 // sliver because twenty others are waiting beside it
+//
+// Worked out again only when what it is worked out from changed: the room in
+// the column, the commit box above, which lists show and what is in them.
+// drawGit runs on every state, and clearing both sizes to measure them each
+// time had the page lay the whole panel out again on every draw -- the long
+// list and the change beside it included
 function gitFitLists(u) {
   const secs = [u.stagedSec, u.workSec].filter(s => s.style.display !== "none");
+  const from = [secs.length, u.stagedSec.style.display, u.staged.drawnFrom, u.work.drawnFrom,
+    u.mid.clientHeight, u.commitBox.offsetHeight];
+  if (u.fitFrom && u.fitFrom.every((v, i) => v === from[i])) return;
+  u.fitFrom = from;
   secs.forEach(s => { s.style.flex = ""; });
   if (secs.length < 2) return;
   const room = u.mid.clientHeight - u.commitBox.offsetHeight;
@@ -28289,12 +28299,12 @@ function applyGitSize() {
   // above the other, and a width of 38% set on them became a height of 38%:
   // the lists stopped a third of the way down an empty column
   const narrow = document.getElementById("gitpanel").classList.contains("narrow");
-  u.branchCol.style.flex = narrow ? "" : "0 0 " + gitSize.branches + "px";
-  u.mid.style.flex = narrow ? "" : "0 0 " + gitSize.mid + "%";
-  u.branchCol.style.minWidth = narrow ? "" : GIT_MIN.branches + "px";
-  u.mid.style.minWidth = narrow ? "" : GIT_MIN.mid + "px";
-  u.log.style.flex = narrow ? "" : "0 0 " + gitSize.log + "%";
-  u.about.style.flex = narrow ? "" : "0 0 " + gitSize.about + "%";
+  styleIf(u.branchCol, "flex", narrow ? "" : "0 0 " + gitSize.branches + "px");
+  styleIf(u.mid, "flex", narrow ? "" : "0 0 " + gitSize.mid + "%");
+  styleIf(u.branchCol, "minWidth", narrow ? "" : GIT_MIN.branches + "px");
+  styleIf(u.mid, "minWidth", narrow ? "" : GIT_MIN.mid + "px");
+  styleIf(u.log, "flex", narrow ? "" : "0 0 " + gitSize.log + "%");
+  styleIf(u.about, "flex", narrow ? "" : "0 0 " + gitSize.about + "%");
 }
 
 // A phone gets the same panel with one column in front at a time
@@ -28656,10 +28666,41 @@ function gitSetMessage(text) {
   gitMsgs[G.where] = text;
   if (gitUi) gitUi.msg.value = text;
 }
+// The changed files sorted once for each list the app sends: the conflicts,
+// the staged ones and the rest, and what "stage all" would take. drawGit runs
+// on every state, several a second while a tab works, and the commit button,
+// the steps and the lists each went through every file again to ask the same
+// thing -- with the thousands of new files of an unignored build output, that
+// held the window up. G.rows is only ever replaced, never changed in place
+// (see where it is set), so the list itself is the key
+const gitRowFacts = new WeakMap();
+function gitRows() {
+  const rows = G.rows || [];
+  let f = gitRowFacts.get(rows);
+  if (f) return f;
+  f = {conflicts: [], staged: [], work: [], stageable: [], tangled: false};
+  for (const r of rows) {
+    if (r.conflict) {
+      f.conflicts.push(r);
+      if (r.tangled) f.tangled = true; else f.stageable.push(r.path);
+      continue;
+    }
+    if (r.staged) f.staged.push(r);
+    if (r.unstaged) { f.work.push(r); f.stageable.push(r.path); }
+  }
+  gitRowFacts.set(rows, f);
+  return f;
+}
 // The files that go in when everything goes in: what changed, and a conflict
-// once it has been sorted out -- adding it is what tells git it is settled
+// once it has been sorted out -- adding it is what tells git it is settled.
+// A copy: the sorted list is kept for the next draw
 function gitStageable() {
-  return (G.rows || []).filter(r => (r.unstaged && !r.conflict) || (r.conflict && !r.tangled)).map(r => r.path);
+  return gitRows().stageable.slice();
+}
+// Whether anything is staged or in conflict
+function gitStagedOrConflict() {
+  const f = gitRows();
+  return f.staged.length > 0 || f.conflicts.length > 0;
 }
 function gitCommit(then, amend) {
   if (G.busy) return;
@@ -28689,22 +28730,21 @@ function gitCommit(then, amend) {
 // anything is added, added before it is committed, committed before it is
 // sent. With nothing left to do here, it asks the server what is new
 function gitNext() {
-  const rows = G.rows || [];
+  const f = gitRows();
   const b = G.branch || {};
   // A merge of the base that stopped goes to an AI tab, told what the settings
   // say, which reads both sides and runs the checks before it finishes the merge
-  if (G.conflict && rows.some(r => r.conflict)) {
+  if (G.conflict && f.conflicts.length) {
     return {icon:"sparkles", label: T["git.catch_up.resolve"] || "", edit:"project-git-merge", run:() => gitAsk("resolve_tab")};
   }
-  if (rows.some(r => r.conflict && r.tangled)) {
+  if (f.tangled) {
     return {icon:"sparkles", label: T["git.resolve"] || "", run:() => gitAsk("resolve")};
   }
-  if (rows.some(r => r.staged && !r.conflict)) {
+  if (f.staged.length) {
     return {icon:"check", label: T["git.commit"] || "", held: !gitMessage().trim(), run:() => gitCommit()};
   }
-  const add = gitStageable();
-  if (add.length) {
-    return {icon:"plus", label: T["git.stage.all"] || "", run:() => gitAsk("stage", {paths: add})};
+  if (f.stageable.length) {
+    return {icon:"plus", label: T["git.stage.all"] || "", run:() => gitAsk("stage", {paths: f.stageable.slice()})};
   }
   const g = gitGroup();
   if (b.integrated_into && g && g.linked && !onMicrovm(g)) {
@@ -28862,7 +28902,7 @@ function gitPrAction(p) {
 function gitPrFormShown() {
   const b = G.branch || {};
   if (!b.name || b.protected || !b.upstream || b.ahead || b.behind || !Array.isArray(G.prs)) return false;
-  if (gitStageable().length || (G.rows || []).some(r => r.staged || r.conflict)) return false;
+  if (gitRows().stageable.length || gitStagedOrConflict()) return false;
   return G.prForm || G.prs.length === 0;
 }
 // The pull request being written, made to stand for the branch in front: kept
@@ -29252,15 +29292,17 @@ function drawGitCommit() {
   if (u.sync.textContent !== up) u.sync.textContent = up;
   // Which branch the count is against, and -- when it is one found by this
   // branch's own name rather than one it follows -- that it found it that way
-  u.sync.title = b && b.upstream
+  const syncTitle = b && b.upstream
     ? (T[b.by_name ? "git.sync.title.by_name" : "git.sync.title"] || "").replaceAll("{upstream}", b.upstream)
     : "";
+  if (u.sync.title !== syncTitle) u.sync.title = syncTitle;
 
   const writing = G.busy === "message";
-  u.msg.disabled = writing;
-  u.msg.placeholder = writing ? (T["git.writing.here"] || "") : (T["git.message.ph"] || "");
+  disabledIf(u.msg, writing);
+  const ph = writing ? (T["git.writing.here"] || "") : (T["git.message.ph"] || "");
+  if (u.msg.placeholder !== ph) u.msg.placeholder = ph;
   if (document.activeElement !== u.msg && u.msg.value !== gitMessage()) u.msg.value = gitMessage();
-  u.ai.disabled = !!G.busy;
+  disabledIf(u.ai, !!G.busy);
 
   const next = gitNext();
   const label = !G.busy ? next.label
@@ -29273,15 +29315,15 @@ function drawGitCommit() {
     if (!G.busy) u.main.append(pickIcon(next.icon));
     u.main.append(el("span", {class:"gl"}, label));
   }
-  u.main.disabled = !!G.busy;
-  u.more.disabled = !!G.busy;
+  disabledIf(u.main, !!G.busy);
+  disabledIf(u.more, !!G.busy);
   // Grey while it waits for the message, and still answering when pressed (5.4)
   u.split.classList.toggle("held", !G.busy && !!next.held);
 
-  u.naming.hidden = !G.offer;
+  hiddenIf(u.naming, !G.offer);
   // Choosing a base: the list is rebuilt only when it changed, so an open one
   // is not shut under the pointer
-  u.baseBox.hidden = !G.pickBase;
+  hiddenIf(u.baseBox, !G.pickBase);
   if (G.pickBase) {
     const sig = JSON.stringify((G.bases || []).map(b => b.name));
     if (u.basePick.dataset.sig !== sig) {
@@ -29293,7 +29335,7 @@ function drawGitCommit() {
     const chosen = (G.bases || []).find(b => b.name === G.baseSel);
     u.baseRuns.textContent = G.bases === null ? "\u2026" : ((chosen && chosen.catch_up) || []).join("\n");
   }
-  u.conflictBox.hidden = !G.conflict;
+  hiddenIf(u.conflictBox, !G.conflict);
   if (G.conflict) {
     u.conflictSay.textContent = (T["git.catch_up.conflict"] || "").replaceAll("{base}", G.conflict.base);
     u.conflictFiles.textContent = G.conflict.files.join("\n");
@@ -29302,12 +29344,13 @@ function drawGitCommit() {
   // The missing-message reason goes as soon as there is a message; a reason
   // of another kind stays until the next answer replaces it
   if (G.need && !G.offer && G.said === (T["git.need.message"] || "") && gitMessage().trim()) { G.need = false; G.said = ""; }
-  u.said.textContent = G.busy ? "" : (G.said || "");
+  textIf(u.said, G.busy ? "" : (G.said || ""));
   // A refusal with a way out under it is a person being needed, like a missing
   // message; only a failure is said as one
-  u.said.className = "said" + (G.offer || G.need ? " need" : G.bad ? " bad" : "");
+  const saidClass = "said" + (G.offer || G.need ? " need" : G.bad ? " bad" : "");
+  if (u.said.className !== saidClass) u.said.className = saidClass;
   // The way to the settings stays only under the refusal it came with
-  u.fix.hidden = !(G.bad && G.fix && !G.busy && G.said);
+  hiddenIf(u.fix, !(G.bad && G.fix && !G.busy && G.said));
   drawGitSteps(u);
   drawGitPrForm(u);
   drawGitPrs(u, next);
@@ -29318,7 +29361,7 @@ function drawGitCommit() {
 // Whether there is anything to commit: a change to stage, or one staged or
 // in conflict already. What the commit step and the message box both go by
 function gitHasChanges() {
-  return gitStageable().length > 0 || (G.rows || []).some(r => r.staged || r.conflict);
+  return gitRows().stageable.length > 0 || gitStagedOrConflict();
 }
 // Known to have nothing to commit -- not merely not looked at yet. Words
 // already in the box, or asked for to reword the last commit, still want it
@@ -29329,7 +29372,7 @@ function gitIntegratedClean() {
   return !!(G.branch && G.branch.integrated_into) && Array.isArray(G.rows) && !G.rows.length && !gitPrFormShown();
 }
 function drawGitSteps(u) {
-  u.steps.hidden = gitIntegratedClean();
+  hiddenIf(u.steps, gitIntegratedClean());
   if (u.steps.hidden) return;
   const b = G.branch || {};
   const prs = Array.isArray(G.prs) ? G.prs : [];
@@ -29358,13 +29401,13 @@ function drawGitSteps(u) {
 // The new pull request's fields, filled from its state unless being typed in
 function drawGitPrForm(u) {
   const shown = gitPrFormShown() && !!I.pr && I.pr.from === "git";
-  u.prForm.hidden = !shown;
+  hiddenIf(u.prForm, !shown);
   // The message is a commit's, so the box steps aside while there is nothing
   // to commit: while a pull request is written, and when nothing has changed.
   // A merge says nothing here -- GitHub writes its message from the pull
   // request -- and a box left up read as one it wanted. What was written in
   // it is kept, and back with the box
-  u.msgBox.hidden = shown || gitIntegratedClean() || gitNothingToCommit();
+  hiddenIf(u.msgBox, shown || gitIntegratedClean() || gitNothingToCommit());
   if (!shown) return;
   const p = I.pr;
   const sig = JSON.stringify(p.bases);
@@ -29373,18 +29416,18 @@ function drawGitPrForm(u) {
     u.prBase.textContent = "";
     for (const name of p.bases || []) u.prBase.append(el("option", {value: name}, name));
   }
-  u.prBase.disabled = !(p.bases || []).length;
+  disabledIf(u.prBase, !(p.bases || []).length);
   if (document.activeElement !== u.prBase) u.prBase.value = p.base;
   if (document.activeElement !== u.prBody && u.prBody.value !== p.body) u.prBody.value = p.body;
   if (document.activeElement !== u.prTitle && u.prTitle.value !== p.title) u.prTitle.value = p.title;
   const writing = G.busy === "pr_draft";
-  u.prBody.disabled = writing;
-  u.prAi.disabled = !!G.busy;
-  u.prKept.hidden = !p.kept;
+  disabledIf(u.prBody, writing);
+  disabledIf(u.prAi, !!G.busy);
+  hiddenIf(u.prKept, !p.kept);
   // Put away only when it was opened for another base: with none made yet it is
   // the next thing to do, not something to put away
-  u.prCancel.hidden = !(Array.isArray(G.prs) && G.prs.length);
-  u.prClose.hidden = !p.issue;
+  hiddenIf(u.prCancel, !(Array.isArray(G.prs) && G.prs.length));
+  hiddenIf(u.prClose, !p.issue);
   if (p.issue) {
     u.prCloseBox.checked = !!p.close;
     u.prCloseWords.textContent = (T["issues.pr.closes"] || "").replaceAll("{ref}", prIssueRef(p));
@@ -30488,6 +30531,29 @@ function branchesSig(list) {
 // it as new -- thousands -- and a row made for each of them held the window up;
 // the rest is a press away
 const ROWS_AT_ONCE = 200;
+// Puts `text` in `node` only when it says something else. Setting the same text
+// again still replaces what is in it, and the page lays itself out again at the
+// next look at a size -- on every state, for a panel drawn on every state
+function textIf(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+// The same for being put away: hiding what is hidden already writes the
+// attribute again, and that too has the page lay itself out again
+function hiddenIf(node, hide) {
+  hide = !!hide;
+  if (node.hidden !== hide) node.hidden = hide;
+}
+// And for a button switched off: while a step runs it is switched off again
+// on every state, and each time is another layout
+function disabledIf(node, off) {
+  off = !!off;
+  if (node.disabled !== off) node.disabled = off;
+}
+// And for a style. Setting one to what it already is writes nothing a
+// MutationObserver sees, yet the page still lays itself out again
+function styleIf(node, prop, value) {
+  if (node.style[prop] !== value) node.style[prop] = value;
+}
 // Whether `box` already shows what `parts` say, and if not, a note that it is
 // about to. drawGit runs on every state the app sends, several a second while
 // a tab is at work: a list made again each time costs as much as it is long,
@@ -30528,43 +30594,45 @@ function drawGit() {
   const narrow = box.clientWidth > 0 && box.clientWidth < GIT_NARROW;
   box.classList.toggle("narrow", narrow);
   applyGitSize();
-  // The chips only mean anything while one pane is in front
-  u.chips.textContent = "";
+  // The chips only mean anything while one pane is in front. Made again only
+  // when the panes or the one in front change, not on every state
   const panes = gitPanes();
   if (narrow && !panes.some(([id]) => id === gitPane)) gitPane = (panes.find(([id]) => id !== "branches") || panes[0])[0];
-  // One pane has nothing to choose between
-  for (const [id, label] of panes.length > 1 ? panes : []) {
-    u.chips.append(el("button", {class: gitPane === id ? "on" : "",
-      onclick:() => { gitPane = id; drawGit(); }}, label));
+  const chipsSig = JSON.stringify([panes, gitPane]);
+  if (u.chips.dataset.sig !== chipsSig) {
+    u.chips.dataset.sig = chipsSig;
+    u.chips.textContent = "";
+    // One pane has nothing to choose between
+    for (const [id, label] of panes.length > 1 ? panes : []) {
+      u.chips.append(el("button", {class: gitPane === id ? "on" : "",
+        onclick:() => { gitPane = id; drawGit(); }}, label));
+    }
   }
   const shows = id => !narrow || gitPane === id;
-  u.branchCol.style.display = shows("branches") ? "flex" : "none";
-  u.mid.style.display = !history && shows("files") ? "flex" : "none";
+  styleIf(u.branchCol, "display", shows("branches") ? "flex" : "none");
+  styleIf(u.mid, "display", !history && shows("files") ? "flex" : "none");
   const side = gitInSide();
-  u.diff.style.display = !history && !side && shows("diff") ? "block" : "none";
-  u.hist.style.display = history ? "flex" : "none";
+  styleIf(u.diff, "display", !history && !side && shows("diff") ? "block" : "none");
+  styleIf(u.hist, "display", history ? "flex" : "none");
   if (history) {
-    u.log.style.display = shows("log") ? "block" : "none";
-    u.about.style.display = shows("about") ? "block" : "none";
-    u.commitDiff.style.display = !side && shows("diff") ? "block" : "none";
+    styleIf(u.log, "display", shows("log") ? "block" : "none");
+    styleIf(u.about, "display", shows("about") ? "block" : "none");
+    styleIf(u.commitDiff, "display", !side && shows("diff") ? "block" : "none");
   }
   // The toolbar stays whole in either view: where you are does not change what
   // you can do, and a button that comes and goes is a button people stop trusting
   if (history) { drawHistory(u); return; }
 
-  const rows = G.rows || [];
-  const conflicts = rows.filter(r => r.conflict);
   // A file belongs to both lists when it is in both -- stage one hunk of a file
   // and the rest of it is still not in the commit, which is the whole reason
   // hunks can be staged separately. Listing it only above would say the opposite
-  const staged = rows.filter(r => r.staged && !r.conflict);
-  const work = rows.filter(r => r.unstaged && !r.conflict);
+  const {conflicts, staged, work} = gitRows();
   // A list with nothing in it is put away, unless both are empty -- then the
   // one below says the folder is clean
-  u.stagedSec.style.display = staged.length ? "flex" : "none";
-  u.workSec.style.display = work.length || conflicts.length || !staged.length ? "flex" : "none";
-  u.stagedN.textContent = staged.length ? String(staged.length) : "";
-  u.workN.textContent = work.length + conflicts.length ? String(work.length + conflicts.length) : "";
+  styleIf(u.stagedSec, "display", staged.length ? "flex" : "none");
+  styleIf(u.workSec, "display", work.length || conflicts.length || !staged.length ? "flex" : "none");
+  textIf(u.stagedN, staged.length ? String(staged.length) : "");
+  textIf(u.workN, work.length + conflicts.length ? String(work.length + conflicts.length) : "");
   const picks = JSON.stringify(G.pick);
   if (!drawnFrom(u.staged, [G.rows, picks, G.sel, G.upTo.staged, T])) {
     u.staged.textContent = "";

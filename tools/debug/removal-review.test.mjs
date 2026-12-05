@@ -61,7 +61,8 @@ test('a multi-folder review carries a separate answer for each target', async ()
 test('cleanup takes precedence over an old remote branch only for a proven current HEAD', () => {
   const ctx = page();
   Object.assign(ctx, {G:{rows:[], branch:{name:'topic', upstream:'origin/topic', ahead:5, integrated_into:'origin/main'}},
-    gitGroup:() => ({linked:true}), onMicrovm:() => false, gitStageable:() => [],
+    gitGroup:() => ({linked:true}), onMicrovm:() => false,
+    gitRows:() => ({conflicts:[], staged:[], work:[], stageable:[], tangled:false}),
     gitPrsDone:() => true, gitPrsOpen:() => [], gitPrFormShown:() => false});
   vm.runInContext(shell.slice(shell.indexOf('function gitNext() {'), shell.indexOf('// Why a pull request cannot be made')), ctx);
   assert.equal(ctx.gitNext().icon, 'folder');
