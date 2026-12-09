@@ -13,41 +13,85 @@
 //! takes that folder away as it exits. A process that never got to exit
 //! (killed, or a crash) leaves its folder, and the next one to start takes
 //! away those not written to for a day.
+//!
+//! The temporary folder may be the whole machine's (`/tmp`), where anybody
+//! can make a folder of any name first. So each process's has a name nobody
+//! can guess, is made only if nothing has that name yet (never one that is
+//! there already), and on Unix can be opened by its owner alone; and the
+//! folders taken away are only this account's, never through a link.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// The folder, in the real temporary folder, that the processes' own go in
-const ROOT: &str = "shikisha-tests";
+/// How each process's folder, in the real temporary folder, begins
+const PREFIX: &str = "shikisha-tests-";
 
 /// How long a folder left by a process that did not get to exit stays
 const LEFT_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 
 static MINE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// The folders in `root` not written to for [`LEFT_KEPT`] before `now`,
-/// taken away. How many
-fn tidy(root: &Path, now: SystemTime) -> usize {
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+/// Whether `meta` is a folder of this account's own, not a link to one
+fn ours(meta: &std::fs::Metadata, me: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if meta.uid() != me.uid() {
+            return false;
+        }
+    }
+    let _ = me;
+    meta.file_type().is_dir()
+}
+
+/// The processes' folders in `temp` (`PREFIX`...) of this account, not
+/// written to for [`LEFT_KEPT`] before `now`, taken away. `me` is a
+/// folder this process made, to tell whose a folder is. How many
+fn tidy(temp: &Path, me: &std::fs::Metadata, now: SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(temp) else { return 0 };
     entries
         .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(PREFIX))
         .filter(|e| {
-            e.metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|at| now.duration_since(at).ok())
-                .is_some_and(|age| age > LEFT_KEPT)
+            std::fs::symlink_metadata(e.path()).is_ok_and(|m| {
+                ours(&m, me) && m.modified().ok().and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age > LEFT_KEPT)
+            })
         })
         .filter(|e| std::fs::remove_dir_all(e.path()).is_ok())
         .count()
 }
 
+/// A name nobody can guess: what the system's random hashing makes of this
+/// process and this moment
+fn unguessable() -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    h.write_u128(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    format!("{:016x}", h.finish())
+}
+
+/// Made new, here and now, and nobody else's: never a folder that was there
+fn make_own(path: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    b.create(path)
+}
+
 extern "C" fn begin() {
-    let root = std::env::temp_dir().join(ROOT);
-    tidy(&root, SystemTime::now());
-    let mine = root.join(std::process::id().to_string());
-    if std::fs::create_dir_all(&mine).is_err() {
+    let temp = std::env::temp_dir();
+    let Some(mine) = (0..8)
+        .map(|_| temp.join(format!("{PREFIX}{}-{}", std::process::id(), unguessable())))
+        .find(|p| make_own(p).is_ok())
+    else {
         return;
+    };
+    if let Ok(me) = std::fs::symlink_metadata(&mine) {
+        tidy(&temp, &me, SystemTime::now());
     }
     // SAFETY: before `main`, where nothing else runs to read the
     // environment while it is written
@@ -84,17 +128,30 @@ static BEGIN: extern "C" fn() = begin;
 fn the_tests_write_their_temporary_files_in_a_folder_of_their_own() {
     let mine = MINE.get().expect("the folder was made before the tests started");
     assert_eq!(std::env::temp_dir(), *mine);
-    assert_eq!(mine.file_name().unwrap().to_string_lossy(), std::process::id().to_string());
-    assert_eq!(mine.parent().unwrap().file_name().unwrap(), ROOT);
+    let name = mine.file_name().unwrap().to_string_lossy().into_owned();
+    let rest = name.strip_prefix(PREFIX).expect("named as the processes' folders are");
+    let (pid, random) = rest.split_once('-').unwrap();
+    assert_eq!(pid, std::process::id().to_string());
+    assert_eq!(random.len(), 16, "a name that can be guessed");
+    assert!(make_own(mine).is_err(), "a folder that is there already was taken as one's own");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(mine).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 }
 
 #[test]
 fn a_folder_left_by_a_process_that_did_not_exit_goes_after_a_day() {
     let root = std::env::temp_dir().join("left");
-    for name in ["12", "34"] {
+    for name in ["shikisha-tests-12-a", "shikisha-tests-34-b", "somebody-else"] {
         std::fs::create_dir_all(root.join(name).join("inside")).unwrap();
     }
-    assert_eq!(tidy(&root, SystemTime::now()), 0, "a process's folder went while it may still be running");
-    assert_eq!(tidy(&root, SystemTime::now() + LEFT_KEPT + Duration::from_secs(60)), 2);
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    std::fs::write(root.join("shikisha-tests-56-c"), "a file, not a folder").unwrap();
+    let me = std::fs::symlink_metadata(MINE.get().unwrap()).unwrap();
+    assert_eq!(tidy(&root, &me, SystemTime::now()), 0, "a process's folder went while it may still be running");
+    assert_eq!(tidy(&root, &me, SystemTime::now() + LEFT_KEPT + Duration::from_secs(60)), 2);
+    let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["shikisha-tests-56-c", "somebody-else"]);
 }

@@ -7316,19 +7316,18 @@ pub fn take_over_state() {
 /// taken away is anything a copy started later would still have carried over
 pub const LEFT_UNUSED: std::time::Duration = std::time::Duration::from_secs(90 * 24 * 60 * 60);
 
-/// When anything at `path` was last written, the folders in it looked into:
-/// None when nothing there can be read
+/// When anything at `path` was last written, the folders in it looked into.
+/// None when any of it cannot be read: what could not be looked at may be
+/// what was written yesterday
 pub fn last_written(path: &std::path::Path) -> Option<std::time::SystemTime> {
     let meta = std::fs::symlink_metadata(path).ok()?;
-    let mut newest = meta.modified().ok();
+    let mut newest = meta.modified().ok()?;
     if meta.is_dir() {
-        for e in std::fs::read_dir(path).ok()?.flatten() {
-            if let Some(at) = last_written(&e.path()) {
-                newest = Some(newest.map_or(at, |n| n.max(at)));
-            }
+        for e in std::fs::read_dir(path).ok()? {
+            newest = newest.max(last_written(&e.ok()?.path())?);
         }
     }
-    newest
+    Some(newest)
 }
 
 /// Whether nothing at `path` was written for [`LEFT_UNUSED`] before `now`
@@ -7346,29 +7345,44 @@ pub fn unused_since_long(path: &std::path::Path, now: std::time::SystemTime) -> 
 /// before the state folder writes there, and takes its own copy from it when
 /// it comes to this one -- and taken away all together or not at all. A
 /// version handed this machine's state back (`give_back_state`) writes it
-/// afresh. The browser's stores in it go with it when the settings no longer
-/// keep the browser there (`browser_data: "portable"`). How many entries went
+/// afresh, and is not raced: the two take turns ([`LEFT_BEHIND`]). The
+/// browser's stores in it go with it unless the settings keep a browser in
+/// them, however they name the folder. How many entries went
 pub fn tidy_left_behind(now: std::time::SystemTime) -> usize {
+    let _turn = LEFT_BEHIND.lock().unwrap_or_else(|e| e.into_inner());
     let root = root_dir();
     let data = root.join("data");
     if state_dir() == data || !taken_over(&state_dir()) {
         return 0;
     }
-    let portable = load().and_then(|c| c.browser_data).is_some_and(|m| m.trim() == "portable");
-    tidy_data_folder(&data, portable, now)
+    tidy_data_folder(&data, &[browser_data_dir(), chromium_data_dir()], now)
 }
 
-fn tidy_data_folder(data: &std::path::Path, portable: bool, now: std::time::SystemTime) -> usize {
+/// Taken by [`tidy_left_behind`] for as long as it looks and takes away,
+/// and by [`give_back_state`] as it writes the `data` folder afresh, so
+/// that nothing handed back is taken away as it lands
+static LEFT_BEHIND: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Whether one of two places holds the other, each as the system resolves it
+/// when it can
+fn overlaps(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (a, b) = (real(a), real(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+fn tidy_data_folder(data: &std::path::Path, in_use: &[std::path::PathBuf], now: std::time::SystemTime) -> usize {
     const BROWSERS: [&str; 3] = ["webview2", "window-chromium", "chromium"];
     let Ok(entries) = std::fs::read_dir(data) else { return 0 };
     let left: Vec<std::path::PathBuf> = entries
         .flatten()
         .filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let kept_here = STAYS_WITH_THE_PROGRAM.contains(&name.as_str()) && (portable || !BROWSERS.contains(&name.as_str()));
+            let kept_here = STAYS_WITH_THE_PROGRAM.contains(&name.as_str()) && !BROWSERS.contains(&name.as_str());
             !kept_here && !OF_ONE_RUN.contains(&name.as_str()) && !is_a_door(&name)
         })
         .map(|e| e.path())
+        .filter(|p| !in_use.iter().any(|u| overlaps(p, u)))
         .collect();
     if left.is_empty() || !left.iter().all(|p| unused_since_long(p, now)) {
         return 0;
@@ -7395,6 +7409,7 @@ fn tidy_data_folder(data: &std::path::Path, portable: bool, now: std::time::Syst
 /// cloud drive's client reading the `data` folder -- is waited for a little;
 /// what still fails is said, and the state folder stays the copy's, marked
 pub fn give_back_state() -> anyhow::Result<()> {
+    let _turn = LEFT_BEHIND.lock().unwrap_or_else(|e| e.into_inner());
     let root = root_dir();
     let (dir, data) = (state_home(&root), root.join("data"));
     if dir == data || !taken_over(&dir) {
@@ -8840,9 +8855,9 @@ mod left_behind_tests {
     fn the_data_folder_left_behind_goes_once_nothing_writes_there_for_months() {
         let data = data_folder("left-data");
         let now = SystemTime::now();
-        assert_eq!(tidy_data_folder(&data, false, now), 0, "taken away while a copy may still write there");
+        assert_eq!(tidy_data_folder(&data, &[], now), 0, "taken away while a copy may still write there");
         let later = now + LEFT_UNUSED + Duration::from_secs(60);
-        assert_eq!(tidy_data_folder(&data, false, later), 4);
+        assert_eq!(tidy_data_folder(&data, &[], later), 4);
         assert_eq!(names(&data), ["api-1.sock", "backup", "bin", "running.lock", "update", "version"], "what stays with the program went, or state stayed");
     }
 
@@ -8850,8 +8865,21 @@ mod left_behind_tests {
     fn a_browser_kept_with_the_program_stays() {
         let data = data_folder("left-data-portable");
         let later = SystemTime::now() + LEFT_UNUSED + Duration::from_secs(60);
-        assert_eq!(tidy_data_folder(&data, true, later), 3);
+        assert_eq!(tidy_data_folder(&data, &[data.join("webview2")], later), 3);
         assert!(data.join("webview2").is_dir(), "the browser the settings keep here went");
+    }
+
+    #[test]
+    fn a_browser_folder_named_inside_or_around_the_data_folder_stays() {
+        let data = data_folder("left-data-named");
+        let later = SystemTime::now() + LEFT_UNUSED + Duration::from_secs(60);
+        // Named straight at a folder inside: what holds it stays, the rest goes
+        std::fs::create_dir_all(data.join("source").join("mine")).unwrap();
+        assert_eq!(tidy_data_folder(&data, &[data.join("source").join("mine")], later), 3);
+        assert!(data.join("source").join("mine").is_dir());
+        // Named at the data folder itself: nothing in it goes
+        let again = data_folder("left-data-named-whole");
+        assert_eq!(tidy_data_folder(&again, &[again.clone()], later), 0);
     }
 
     #[test]
@@ -8859,7 +8887,7 @@ mod left_behind_tests {
         let data = data_folder("left-data-written");
         let later = SystemTime::now() + LEFT_UNUSED + Duration::from_secs(60);
         std::fs::File::options().write(true).open(data.join("clients.json")).unwrap().set_modified(later).unwrap();
-        assert_eq!(tidy_data_folder(&data, false, later), 0);
+        assert_eq!(tidy_data_folder(&data, &[], later), 0);
         assert!(data.join("conversations.db").exists());
     }
 }

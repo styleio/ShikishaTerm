@@ -1486,11 +1486,14 @@ impl Job for TabsJob {
     }
 
     // The keys of tabs closed long ago, taken away once an hour: nothing
-    // tells this process a tab is closed (see farops::tidy_keys)
+    // tells this process a tab is closed (see farops::tidy_keys). Not in the
+    // first hour: a process just started has been given no key yet, and the
+    // apps that are there give theirs again as they connect
     fn tick(&self, _core: &Arc<Core>) {
         let Some(home) = &self.home else { return };
         let due = self.keys_tidied.lock().map(|mut at| {
-            let due = at.is_none_or(|t| t.elapsed() >= KEYS_TIDY_EVERY);
+            let since = *at.get_or_insert_with(Instant::now);
+            let due = since.elapsed() >= KEYS_TIDY_EVERY;
             if due {
                 *at = Some(Instant::now());
             }
