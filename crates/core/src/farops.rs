@@ -156,6 +156,38 @@ fn drop_key(p: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+/// How long a tab's key is kept after it was last given, when no app has
+/// given it to this process since it started. A tab that is still there has
+/// its key given again each time its app comes back, so only the keys of
+/// tabs closed long ago are left this long
+pub const KEY_KEPT: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Take away the keys in `dir`'s `keys` folder that no app is using: none of
+/// `given` (the keys' names given to this process while it ran) and not
+/// written for [`KEY_KEPT`]. A key is written once for each tab and the
+/// tab's closing tells nobody, so without this a folder holds the key of
+/// every tab there ever was. How many were taken away
+pub fn tidy_keys(dir: &std::path::Path, given: &std::collections::HashSet<String>, now: std::time::SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir.join("keys")) else { return 0 };
+    let mut gone = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if given.contains(&name) || key_file(dir, &name).is_none() {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > KEY_KEPT);
+        if old && e.file_type().is_ok_and(|t| t.is_file()) && std::fs::remove_file(e.path()).is_ok() {
+            gone += 1;
+        }
+    }
+    gone
+}
+
 /// Written so that only this account can read it, from the moment it exists
 fn write_private(file: &std::path::Path, text: &str) -> Result<(), String> {
     if let Some(dir) = file.parent() {
@@ -196,6 +228,26 @@ mod tests {
         for bad in ["", "../x", "a/b", ".hidden", "x y"] {
             assert_eq!(key_file(d, bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_keys_of_tabs_closed_long_ago_go_and_the_others_stay() {
+        let dir = std::env::temp_dir().join("keys-tidy");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        for name in ["closed-1", "open-2", "fresh-3"] {
+            std::fs::write(dir.join("keys").join(name), "k").unwrap();
+        }
+        std::fs::write(dir.join("held.json"), "{}").unwrap();
+        let given: std::collections::HashSet<String> = ["open-2".to_string()].into();
+        let now = std::time::SystemTime::now();
+        assert_eq!(tidy_keys(&dir, &given, now), 0, "a key written just now went");
+        let later = now + KEY_KEPT + std::time::Duration::from_secs(60);
+        assert_eq!(tidy_keys(&dir, &given, later), 2);
+        let left: Vec<String> = std::fs::read_dir(dir.join("keys")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["open-2"], "the key of a tab its app gave went, or another stayed");
+        assert!(dir.join("held.json").exists(), "something beside the keys went");
+        assert_eq!(tidy_keys(&dir.join("nowhere"), &given, later), 0);
     }
 
     #[test]

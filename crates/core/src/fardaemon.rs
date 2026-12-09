@@ -1089,6 +1089,8 @@ struct TabsJob {
     handing: Mutex<std::collections::HashSet<String>>,
     /// The resident process's own folder, where the calls are written down
     home: Option<PathBuf>,
+    /// When the keys of tabs closed long ago were last looked for
+    keys_tidied: Mutex<Option<Instant>>,
 }
 
 struct Conn {
@@ -1482,7 +1484,31 @@ impl Job for TabsJob {
             self.missed(core, &tab, &call, true);
         }
     }
+
+    // The keys of tabs closed long ago, taken away once an hour: nothing
+    // tells this process a tab is closed (see farops::tidy_keys)
+    fn tick(&self, _core: &Arc<Core>) {
+        let Some(home) = &self.home else { return };
+        let due = self.keys_tidied.lock().map(|mut at| {
+            let due = at.is_none_or(|t| t.elapsed() >= KEYS_TIDY_EVERY);
+            if due {
+                *at = Some(Instant::now());
+            }
+            due
+        });
+        if !due.unwrap_or(false) {
+            return;
+        }
+        let given: std::collections::HashSet<String> = self.names.lock().map(|n| n.values().cloned().collect()).unwrap_or_default();
+        let gone = crate::farops::tidy_keys(home, &given, std::time::SystemTime::now());
+        if gone > 0 {
+            log(&format!("took away the keys of {gone} tab(s) closed long ago"));
+        }
+    }
 }
+
+/// How often the keys of tabs closed long ago are looked for
+const KEYS_TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// What the resident process says about itself when asked: how many apps are
 /// connected to it (`host_lines`), so that one app does not take the bridge

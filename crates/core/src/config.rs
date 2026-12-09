@@ -7310,6 +7310,77 @@ pub fn take_over_state() {
     *settled = Some(state_dir_of(&root));
 }
 
+/// How long what a copy left behind is kept unwritten before it is taken
+/// away: the `data` folder once its state was taken across, an old browser
+/// store. As long as the record of conversations is kept, so that nothing
+/// taken away is anything a copy started later would still have carried over
+pub const LEFT_UNUSED: std::time::Duration = std::time::Duration::from_secs(90 * 24 * 60 * 60);
+
+/// When anything at `path` was last written, the folders in it looked into:
+/// None when nothing there can be read
+pub fn last_written(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let mut newest = meta.modified().ok();
+    if meta.is_dir() {
+        for e in std::fs::read_dir(path).ok()?.flatten() {
+            if let Some(at) = last_written(&e.path()) {
+                newest = Some(newest.map_or(at, |n| n.max(at)));
+            }
+        }
+    }
+    newest
+}
+
+/// Whether nothing at `path` was written for [`LEFT_UNUSED`] before `now`
+pub fn unused_since_long(path: &std::path::Path, now: std::time::SystemTime) -> bool {
+    last_written(path).and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age > LEFT_UNUSED)
+}
+
+/// What the program's `data` folder still holds of this machine's state once
+/// it was taken across, taken away when nothing in it was written for
+/// [`LEFT_UNUSED`].
+///
+/// Copied across, never moved (see [`take_over_state`]), it stayed for good:
+/// in a program folder a cloud drive keeps, carried to every machine. Kept
+/// while anything in it is written -- another machine still on a version
+/// before the state folder writes there, and takes its own copy from it when
+/// it comes to this one -- and taken away all together or not at all. A
+/// version handed this machine's state back (`give_back_state`) writes it
+/// afresh. The browser's stores in it go with it when the settings no longer
+/// keep the browser there (`browser_data: "portable"`). How many entries went
+pub fn tidy_left_behind(now: std::time::SystemTime) -> usize {
+    let root = root_dir();
+    let data = root.join("data");
+    if state_dir() == data || !taken_over(&state_dir()) {
+        return 0;
+    }
+    let portable = load().and_then(|c| c.browser_data).is_some_and(|m| m.trim() == "portable");
+    tidy_data_folder(&data, portable, now)
+}
+
+fn tidy_data_folder(data: &std::path::Path, portable: bool, now: std::time::SystemTime) -> usize {
+    const BROWSERS: [&str; 3] = ["webview2", "window-chromium", "chromium"];
+    let Ok(entries) = std::fs::read_dir(data) else { return 0 };
+    let left: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let kept_here = STAYS_WITH_THE_PROGRAM.contains(&name.as_str()) && (portable || !BROWSERS.contains(&name.as_str()));
+            !kept_here && !OF_ONE_RUN.contains(&name.as_str()) && !is_a_door(&name)
+        })
+        .map(|e| e.path())
+        .collect();
+    if left.is_empty() || !left.iter().all(|p| unused_since_long(p, now)) {
+        return 0;
+    }
+    let gone = left.iter().filter(|p| {
+        let done = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+        done.is_ok()
+    }).count();
+    crate::append_hook_log(&format!("State: took away {gone} thing(s) the data folder at {} kept from before this machine's state was taken across, unwritten for {} days", data.display(), LEFT_UNUSED.as_secs() / 86_400));
+    gone
+}
+
 
 /// Hands this machine's state back to the program's `data` folder, for an
 /// older version about to start in this one's place: it knows only the
@@ -8739,6 +8810,57 @@ mod marked_tab_tests {
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(!after.contains("window_of") && after.contains("receipt") && after.contains("child"), "{after}");
         assert_eq!(super::strip_marks_at(&path, "window_of").unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
+mod left_behind_tests {
+    use super::{LEFT_UNUSED, tidy_data_folder};
+    use std::time::{Duration, SystemTime};
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    fn data_folder(tag: &str) -> std::path::PathBuf {
+        let data = std::env::temp_dir().join(tag).join("data");
+        let _ = std::fs::remove_dir_all(&data);
+        for d in ["source/.git", "webview2/EBWebView", "update/prev", "backup", "bin"] {
+            std::fs::create_dir_all(data.join(d)).unwrap();
+        }
+        for f in ["conversations.db", "clients.json", "version", "running.lock", "api-1.sock"] {
+            std::fs::write(data.join(f), "x").unwrap();
+        }
+        data
+    }
+
+    #[test]
+    fn the_data_folder_left_behind_goes_once_nothing_writes_there_for_months() {
+        let data = data_folder("left-data");
+        let now = SystemTime::now();
+        assert_eq!(tidy_data_folder(&data, false, now), 0, "taken away while a copy may still write there");
+        let later = now + LEFT_UNUSED + Duration::from_secs(60);
+        assert_eq!(tidy_data_folder(&data, false, later), 4);
+        assert_eq!(names(&data), ["api-1.sock", "backup", "bin", "running.lock", "update", "version"], "what stays with the program went, or state stayed");
+    }
+
+    #[test]
+    fn a_browser_kept_with_the_program_stays() {
+        let data = data_folder("left-data-portable");
+        let later = SystemTime::now() + LEFT_UNUSED + Duration::from_secs(60);
+        assert_eq!(tidy_data_folder(&data, true, later), 3);
+        assert!(data.join("webview2").is_dir(), "the browser the settings keep here went");
+    }
+
+    #[test]
+    fn one_thing_written_lately_keeps_all_of_it() {
+        let data = data_folder("left-data-written");
+        let later = SystemTime::now() + LEFT_UNUSED + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(data.join("clients.json")).unwrap().set_modified(later).unwrap();
+        assert_eq!(tidy_data_folder(&data, false, later), 0);
+        assert!(data.join("conversations.db").exists());
     }
 }
 
