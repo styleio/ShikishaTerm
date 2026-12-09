@@ -6760,20 +6760,29 @@ impl Tab {
     /// `codex exec`. They inherit the tab's surroundings and so its hooks,
     /// and report as the tab: taken for its own, the tab was put down as
     /// finished when the program it ran finished, and the conversation it
-    /// would be taken up in again after a restart was that program's. What
-    /// gives them away: a conversation other than the tab's -- begun afresh
-    /// or taken up again -- while the tab's own is in the middle of a turn;
-    /// a person cannot start one in a tab whose AI is at work.
+    /// would be taken up in again after a restart was that program's, and
+    /// the reader (📖) showed that program's conversation. What gives them
+    /// away: a conversation other than the tab's --
+    ///
+    /// - begun afresh or taken up again while the tab's own is in the middle
+    ///   of a turn: a person cannot start one in a tab whose AI is at work;
+    /// - begun by a program starting up (`started`) while the tab's own
+    ///   still has work going on beside it -- a helper of its, a command it
+    ///   left running -- with its turn over. That work runs programs too
+    ///   (a helper running tests that call `claude -p`), and a person cannot
+    ///   start a program in a tab whose own is still running. A person
+    ///   clearing the conversation, or taking up another, in the program
+    ///   that is running is not a start, and is the tab's.
     ///
     /// Remembered by this tab alone, and only while the app runs: the same
     /// conversation taken up later by a person, in another tab, is that
     /// tab's, and a list kept for the whole machine would have dropped
     /// everything it said there
-    pub fn hears_session(&mut self, id: &str, fresh: bool) -> bool {
+    pub fn hears_session(&mut self, id: &str, fresh: bool, started: bool) -> bool {
         if self.nested.iter().any(|n| n == id) {
             return false;
         }
-        if self.another_mid_turn(id) {
+        if self.another_mid_turn(id) || (started && self.another_beside_work(id)) {
             if self.nested.len() >= NESTED_MOST {
                 self.nested.remove(0);
             }
@@ -6792,16 +6801,31 @@ impl Tab {
     ///
     /// Hooks are programs of their own, told not to wait for each other: a
     /// run's end can be heard before its start. So a conversation other than
-    /// the tab's, heard while the tab's own is in the middle of a turn, is
-    /// not the tab's whether or not its start was heard
+    /// the tab's, heard while the tab's own is in the middle of a turn or
+    /// has work going on beside it, is not the tab's whether or not its
+    /// start was heard
     pub fn hears_from(&self, conversation: Option<&str>) -> bool {
-        conversation.is_none_or(|c| !self.nested.iter().any(|n| n == c) && !self.another_mid_turn(c))
+        conversation.is_none_or(|c| {
+            !self.nested.iter().any(|n| n == c) && !self.another_mid_turn(c) && !self.another_beside_work(c)
+        })
     }
 
-    /// Whether `id` is another conversation than the one the tab's hook
-    /// said it runs, heard while that one is in the middle of a turn. Only
-    /// against a conversation its hook named: one this app worked out for
-    /// itself may be out of date, and would shut the real one out
+    /// A person asked something in `conversation` (`report_prompt`): when
+    /// that is not the one the tab has written down and it is heard as the
+    /// tab's own (`hears_from`), it is the one the tab runs. Only a person
+    /// asks while nothing of the tab's AI is at work, so this puts right a
+    /// tab that took a program its AI ran for its own -- one that did so
+    /// before it could tell, or a conversation written down from the CLI's
+    /// records that was not this one. Whether it was put right
+    pub fn asked_in(&mut self, conversation: Option<&str>) -> bool {
+        let Some(c) = conversation.filter(|c| !c.is_empty()) else { return false };
+        if self.session.as_ref().is_some_and(|s| s.id == c) || !self.hears_from(Some(c)) {
+            return false;
+        }
+        self.session = Some(Session { id: c.to_string(), source: SessionSource::Hook });
+        true
+    }
+
     /// Whether `conversation` is the one the tab's hook said it runs: what
     /// a turn's end is asked for a line of. Any other -- a run inside it, a
     /// side thread whose start was not heard yet -- is not, whatever the
@@ -6814,12 +6838,27 @@ impl Tab {
         }
     }
 
-    /// A turn of the tab's own is running: at work, or waiting on a person's
-    /// answer to something it asked in the middle of it -- a run it started
-    /// may come up while it waits
+    /// Whether `id` is another conversation than the one the tab's hook
+    /// said it runs, heard while a turn of that one is running: at work, or
+    /// waiting on a person's answer to something it asked in the middle of
+    /// it -- a run it started may come up while it waits. Only against a
+    /// conversation its hook named or this app launched it with: one worked
+    /// out from the CLI's records may be out of date, and would shut the
+    /// real one out
     fn another_mid_turn(&self, id: &str) -> bool {
+        self.another_than_its(id) && matches!(self.hook_word(), Some(TabState::Busy | TabState::Question))
+    }
+
+    /// The same, heard while the tab's own conversation has work going on
+    /// beside it by its CLI's own word (`Aside`): a helper, a command it
+    /// left running. Its turn may be over; that work runs on, and runs
+    /// programs
+    fn another_beside_work(&self, id: &str) -> bool {
+        self.another_than_its(id) && self.aside.any(Instant::now())
+    }
+
+    fn another_than_its(&self, id: &str) -> bool {
         self.session.as_ref().is_some_and(|s| s.known() && s.id != id)
-            && matches!(self.hook_word(), Some(TabState::Busy | TabState::Question))
     }
 
     /// The tab's AI asked the person `count` questions in the call `call`,
@@ -7760,40 +7799,40 @@ mod nested_conversations {
         let now = crate::hooks::epoch_ms();
         t.session = Some(Session { id: "main-conv".into(), source: SessionSource::Hook });
         // Between turns a new conversation is a person's: started over, cleared
-        assert!(t.hears_session("person-new", true));
+        assert!(t.hears_session("person-new", true, false));
         // In the middle of a turn, one begun afresh is a program the AI ran...
         assert!(t.hook_says(TabState::Busy, now));
-        assert!(!t.hears_session("nested-conv", true), "a program the AI ran was taken for the tab's conversation");
+        assert!(!t.hears_session("nested-conv", true, false), "a program the AI ran was taken for the tab's conversation");
         // ...and nothing it says afterwards is the tab's, even once begun
-        assert!(!t.hears_session("nested-conv", false));
+        assert!(!t.hears_session("nested-conv", false, false));
         assert!(!t.hears_from(Some("nested-conv")));
         let done = crate::agenthook::Report { state: Some("DONE".into()), from: Some("nested-conv".into()), ..Default::default() };
         t.take_report(&done, now + 10);
         assert_eq!(t.hook_word(), Some(TabState::Busy), "the program finishing put the tab down as finished");
         // The tab's own conversation carries on, packed down or not
-        assert!(t.hears_session("main-conv", false) && t.hears_session("main-conv", true));
+        assert!(t.hears_session("main-conv", false, false) && t.hears_session("main-conv", true, false));
         assert!(t.hears_from(Some("main-conv")) && t.hears_from(None));
         let own = crate::agenthook::Report { state: Some("DONE".into()), from: Some("main-conv".into()), ..Default::default() };
         t.take_report(&own, now + 20);
         assert_eq!(t.hook_word(), Some(TabState::Done));
         // Another conversation taken up again mid-turn is not the tab's either
         assert!(t.hook_says(TabState::Busy, now + 30));
-        assert!(!t.hears_session("resumed-run", false));
+        assert!(!t.hears_session("resumed-run", false, false));
         // A run's end heard before its start is not the tab's end
         let early = crate::agenthook::Report { state: Some("DONE".into()), from: Some("unheard-run".into()), ..Default::default() };
         t.take_report(&early, now + 40);
         assert_eq!(t.hook_word(), Some(TabState::Busy), "a run heard ending before it began put the tab down as finished");
-        assert!(!t.hears_session("unheard-run", true));
+        assert!(!t.hears_session("unheard-run", true, false));
         assert_eq!(t.session.as_ref().map(|s| s.id.as_str()), Some("main-conv"));
         // Between turns a person may take another conversation up
         assert!(t.hook_says(TabState::Done, now + 50));
-        assert!(t.hears_session("person-picked", false));
+        assert!(t.hears_session("person-picked", false, false));
         t.session = Some(Session { id: "person-picked".into(), source: SessionSource::Hook });
         // A run that comes up while the tab waits on a question it asked in
         // the middle of its turn is a run
         assert!(t.hook_says(TabState::Busy, now + 52));
         assert!(t.hook_says(TabState::Question, now + 54));
-        assert!(!t.hears_session("background-run", true), "a run that started while the tab waited was taken for its conversation");
+        assert!(!t.hears_session("background-run", true, false), "a run that started while the tab waited was taken for its conversation");
         assert!(t.hook_says(TabState::Done, now + 56));
         // A conversation the app launched the CLI with is known as well as one
         // its hook named
@@ -7804,10 +7843,80 @@ mod nested_conversations {
         // A run whose first turn is heard once the tab's own is over is still
         // a run: nothing but the tab's own start makes a conversation its own
         assert!(t.hook_says(TabState::Busy, now + 60));
-        assert!(!t.hears_session("a-run", true));
+        assert!(!t.hears_session("a-run", true, false));
         assert!(t.hook_says(TabState::Question, now + 70));
         assert!(!t.hears_from(Some("a-run")));
         assert_eq!(t.session.as_ref().map(|s| s.id.as_str()), Some("person-picked"));
+        t.kill();
+    }
+
+    /// The tab's turn is over and a helper of its runs on, running tests that
+    /// call `claude -p` many times over: none of those is the tab's
+    /// conversation, and the reader (📖) goes on reading the tab's own. Seen
+    /// on 2026-12-08: a tab took each of them in turn, and the reader showed
+    /// the JSON one of them answered instead of the conversation on screen
+    #[test]
+    fn a_program_started_while_a_helper_runs_is_not_the_tabs() {
+        let mut t = Tab::spawn("otter".into(), &[crate::test_shell()], None, 10, 40, Default::default()).unwrap();
+        let now = crate::hooks::epoch_ms();
+        t.session = Some(Session { id: "main-conv".into(), source: SessionSource::Hook });
+        // The turn ends, its helper still out
+        assert!(t.hook_says(TabState::Busy, now));
+        t.helper_says("helper-1", true);
+        assert!(t.hook_says(TabState::Done, now + 10));
+        // Programs the helper runs start up, one after another
+        for n in 0..3 {
+            let run = format!("test-run-{n}");
+            assert!(!t.hears_session(&run, true, true), "a program a helper ran was taken for the tab's conversation");
+            // ...and their turns are not the tab's: not even one heard before
+            // its start
+            assert!(!t.hears_from(Some(&run)) && !t.hears_from(Some("unheard-run")));
+            let busy = crate::agenthook::Report { state: Some("BUSY".into()), from: Some(run.clone()), ..Default::default() };
+            t.take_report(&busy, now + 20 + n);
+            assert_eq!(t.hook_word(), Some(TabState::Done), "a program a helper ran put the tab to work");
+        }
+        assert_eq!(t.session.as_ref().map(|s| s.id.as_str()), Some("main-conv"));
+        // A person may still clear the conversation, or take up another, in
+        // the program that is running: neither is a program starting up
+        assert!(t.hears_session("person-cleared", true, false));
+        assert!(t.hears_session("person-resumed", false, false));
+        // The tab's own conversation is heard throughout
+        assert!(t.hears_from(Some("main-conv")) && t.hears_session("main-conv", false, false));
+        // Once the helper is back, a program starting up is the tab's again:
+        // a person starting the CLI anew in its terminal
+        t.helper_says("helper-1", false);
+        assert!(t.hears_session("person-started", true, true));
+        t.kill();
+    }
+
+    /// A tab that took a program its AI ran for its own -- before it could
+    /// tell, or by a guess from the CLI's records -- is put right by the next
+    /// thing a person asks: that is asked in the tab's real conversation
+    #[test]
+    fn a_persons_request_says_which_conversation_the_tab_runs() {
+        let mut t = Tab::spawn("otter".into(), &[crate::test_shell()], None, 10, 40, Default::default()).unwrap();
+        let now = crate::hooks::epoch_ms();
+        t.session = Some(Session { id: "a-run".into(), source: SessionSource::Hook });
+        assert!(t.hook_says(TabState::Done, now));
+        // Asked at rest, in the conversation actually running
+        assert!(t.asked_in(Some("main-conv")));
+        assert_eq!(t.session.as_ref().map(|s| (s.id.as_str(), s.source)), Some(("main-conv", SessionSource::Hook)));
+        // Asked again in it: nothing to put right. Said by no conversation: neither
+        assert!(!t.asked_in(Some("main-conv")) && !t.asked_in(None) && !t.asked_in(Some("")));
+        // A request heard while the tab's own is at work, or while work of its
+        // runs beside it, is a program's (a helper's `claude -p`), and changes nothing
+        assert!(t.hook_says(TabState::Busy, now + 10));
+        assert!(!t.asked_in(Some("other-run")));
+        assert!(t.hook_says(TabState::Done, now + 20));
+        t.helper_says("helper-1", true);
+        assert!(!t.asked_in(Some("other-run")));
+        // Nor is one of a program it already knows to be a run
+        t.helper_says("helper-1", false);
+        assert!(t.hook_says(TabState::Busy, now + 30));
+        assert!(!t.hears_session("known-run", true, true));
+        assert!(t.hook_says(TabState::Done, now + 40));
+        assert!(!t.asked_in(Some("known-run")));
+        assert_eq!(t.session.as_ref().map(|s| s.id.as_str()), Some("main-conv"));
         t.kill();
     }
 

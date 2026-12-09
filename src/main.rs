@@ -1449,7 +1449,7 @@ fn hook_mode(kind: String) -> Result<()> {
     let from: serde_json::Value = report.from.clone().map_or(serde_json::Value::Null, Into::into);
     let mut calls: Vec<(&str, Vec<serde_json::Value>)> = Vec::new();
     if let Some(id) = report.id {
-        calls.push(("set_session", vec![id.into(), report.fresh.into()]));
+        calls.push(("set_session", vec![id.into(), report.fresh.into(), report.started.into()]));
     }
     // What runs beside the conversation goes first: an end of turn that says
     // "done" and "a helper is still running" in one breath must never be read
@@ -1460,14 +1460,18 @@ fn hook_mode(kind: String) -> Result<()> {
     if let Some((id, up)) = report.helper {
         calls.push(("set_helper", vec![id.into(), up.into(), from.clone()]));
     }
+    // What a person asked goes before the turn it begins: heard while the
+    // tab is still at rest, it says which conversation the tab runs
+    // (`Tab::asked_in`), and once the turn is under way a conversation the
+    // tab had not written down would no longer be heard as its own
+    if let Some(prompt) = report.prompt {
+        calls.push(("report_prompt", vec![prompt.into(), from.clone(), sent.into()]));
+    }
     if let Some(state) = report.state {
         calls.push(("set_state", vec![state.into(), sent.into(), from.clone()]));
     }
     if let Some((call, count)) = report.asked {
-        calls.push(("report_asked", vec![call.into(), count.into(), from.clone(), sent.into()]));
-    }
-    if let Some(prompt) = report.prompt {
-        calls.push(("report_prompt", vec![prompt.into(), from, sent.into()]));
+        calls.push(("report_asked", vec![call.into(), count.into(), from, sent.into()]));
     }
     if calls.is_empty() {
         // A hook that quietly does nothing is the worst way for this to fail —

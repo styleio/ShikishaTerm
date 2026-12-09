@@ -1268,6 +1268,10 @@ pub struct Report {
     /// The conversation begins afresh (started, or cleared), rather than
     /// being taken up again or packed down
     pub fresh: bool,
+    /// The conversation begins because a program started up -- not one a
+    /// person cleared inside a program already running. What a person cannot
+    /// do in a tab whose AI still has work going on (see `Tab::hears_session`)
+    pub started: bool,
     /// Questions put to the person without the turn stopping: the CLI's id
     /// for the call that asked them, and how many it asked
     pub asked: Option<(String, usize)>,
@@ -1616,13 +1620,14 @@ pub fn report_of(kind: &str, v: &serde_json::Value) -> Report {
         // A conversation begun afresh has nothing running beside it yet; one
         // taken up again, or packed down to save room, carries on with what
         // it had
-        let fresh = kind == "session"
-            && matches!(v.get("source").and_then(|s| s.as_str()), Some("startup") | Some("clear"));
+        let source = v.get("source").and_then(|s| s.as_str()).filter(|_| kind == "session");
+        let fresh = matches!(source, Some("startup") | Some("clear"));
         return Report {
             id: id.clone().filter(|_| kind == "session"),
             running: fresh.then(Running::default),
             from: id,
             fresh,
+            started: source == Some("startup"),
             ..Default::default()
         };
     };
@@ -1654,7 +1659,7 @@ pub fn report_of(kind: &str, v: &serde_json::Value) -> Report {
     // What is still running, from the parent's own end of its turn only: a
     // helper's list is not the conversation's
     let running = (!sub).then(|| running_of(v)).flatten();
-    Report { id: None, state: keep.then(|| state.to_string()), prompt, helper, running, from: id, fresh: false, asked: None }
+    Report { id: None, state: keep.then(|| state.to_string()), prompt, helper, running, from: id, fresh: false, started: false, asked: None }
 }
 
 // ── On another machine ───────────────────────────────────────────────────
@@ -3276,6 +3281,12 @@ mod tests {
         assert_eq!(begun("compact").running, None);
         assert_eq!(begun("startup").id.as_deref(), Some("s"));
         assert_eq!(begun("resume").id.as_deref(), Some("s"));
+        // Only a program starting up is a start: a person clearing inside a
+        // running one, or taking one up again, is not
+        assert!(begun("startup").started);
+        assert!(!begun("clear").started && !begun("resume").started && !begun("compact").started);
+        let ended = report_of("state:DONE", &serde_json::json!({"session_id": "s", "source": "startup"}));
+        assert!(!ended.started && !ended.fresh, "only the event that names the conversation says how it began");
     }
 
     /// Measured against Codex CLI 0.150/0.151 on Windows, which splits the

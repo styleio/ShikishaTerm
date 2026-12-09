@@ -4734,18 +4734,32 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                 }
                 for (kind, sent, v) in heard {
                     let report = crate::agenthook::report_of(&kind, &v);
-                    if let Some(id) = report.id.clone()
-                        && t.hears_session(&id, report.fresh)
-                    {
-                        let s = tab::Session { id, source: tab::SessionSource::Hook };
-                        append_hook_log(&format!("\"{}\" (on another machine) is running {}", t.title, s.short()));
-                        t.session = Some(s);
+                    if let Some(id) = report.id.clone() {
+                        if t.hears_session(&id, report.fresh, report.started) {
+                            let s = tab::Session { id, source: tab::SessionSource::Hook };
+                            append_hook_log(&format!("\"{}\" (on another machine) is running {}", t.title, s.short()));
+                            t.session = Some(s);
+                        } else {
+                            append_hook_log(&format!(
+                                "\"{}\" (on another machine): a conversation begun while its own AI was at work (an AI it ran) is not its own",
+                                t.title
+                            ));
+                        }
+                    }
+                    // What a person asked, before the turn it begins (as the
+                    // pipe from a program here hands them over, see `run_hook`)
+                    if let Some(prompt) = report.prompt.as_deref() {
+                        if t.asked_in(report.from.as_deref())
+                            && let Some(s) = t.session.as_ref()
+                        {
+                            append_hook_log(&format!("\"{}\" (on another machine) was asked something in {}: running that", t.title, s.short()));
+                        }
+                        if t.hears_from(report.from.as_deref()) {
+                            t.heard_prompt(prompt, sent);
+                        }
                     }
                     let stamped = if sent == 0 { crate::hooks::epoch_ms() } else { sent };
                     t.take_report(&report, stamped);
-                    if let Some(prompt) = report.prompt.as_deref().filter(|_| t.hears_from(report.from.as_deref())) {
-                        t.heard_prompt(prompt, sent);
-                    }
                 }
             }
 
@@ -23087,29 +23101,37 @@ pub fn exec_commands(
             // A tab telling us which conversation it is running. Written down
             // against that tab, and beside the exe, so a restart — or a restart
             // of the whole app — can pick the conversation back up
-            Command::SetSession { id, fresh, origin } => {
+            Command::SetSession { id, fresh, started, origin } => {
                 let Some(t) = session_of(origin).and_then(|i| tabs.get_mut(i)) else {
                     append_hook_log(&format!("set_session from tab{origin}: no such tab"));
                     continue;
                 };
-                if !t.hears_session(&id, fresh) {
+                let s = tab::Session { id, source: tab::SessionSource::Hook };
+                if !t.hears_session(&s.id, fresh, started) {
                     append_hook_log(&format!(
-                        "tab{origin} \"{}\": a conversation begun inside its own turn (an AI it ran) is not its own",
-                        t.title
+                        "tab{origin} \"{}\": {} began while its own AI was at work (an AI it ran) and is not its own",
+                        t.title,
+                        s.short()
                     ));
                     continue;
                 }
-                let s = tab::Session { id, source: tab::SessionSource::Hook };
                 append_hook_log(&format!("tab{origin} \"{}\" is running {}", t.title, s.short()));
                 t.session = Some(s);
             }
             // A tab saying what it was just asked. Kept on the tab for its
-            // folder's automatic name; the words are not logged
+            // folder's automatic name; the words are not logged. Heard before
+            // the turn it begins, it also says which conversation the tab
+            // runs (`Tab::asked_in`)
             Command::ReportPrompt { text, from, sent_ms, origin } => {
                 let Some(t) = session_of(origin).and_then(|i| tabs.get_mut(i)) else {
                     append_hook_log(&format!("report_prompt from tab{origin}: no such tab"));
                     continue;
                 };
+                if t.asked_in(from.as_deref())
+                    && let Some(s) = t.session.as_ref()
+                {
+                    append_hook_log(&format!("tab{origin} \"{}\" was asked something in {}: running that", t.title, s.short()));
+                }
                 if t.hears_from(from.as_deref()) {
                     t.heard_prompt(&text, sent_ms);
                 }

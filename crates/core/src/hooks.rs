@@ -1401,8 +1401,10 @@ pub enum Command {
     Pane(PaneOp),
     /// "The conversation running in this tab is <id>." Reported by the tab
     /// itself — from its own hook, or by anything else speaking for it — so the
-    /// tab is `origin`, never a name the caller chose to give
-    SetSession { id: String, fresh: bool, origin: usize },
+    /// tab is `origin`, never a name the caller chose to give. `fresh`: it
+    /// begins afresh; `started`: it begins because a program started up
+    /// (`agenthook::Report::started`)
+    SetSession { id: String, fresh: bool, started: bool, origin: usize },
     /// "I was just asked this." Reported by the tab itself, the same way as
     /// `SetSession`. What a folder's automatic name is written from
     ReportPrompt { text: String, from: Option<String>, sent_ms: u64, origin: usize },
@@ -3849,9 +3851,16 @@ impl HookEngine {
                 .set(
                     "set_session",
                     // A second argument `true`: the conversation begins
-                    // afresh, not taken up again (see `Tab::hears_session`)
-                    lua.create_function(move |_, (id, fresh): (String, Option<bool>)| {
-                        c.borrow_mut().push(Command::SetSession { id, fresh: fresh.unwrap_or(false), origin: o.get() });
+                    // afresh, not taken up again. A third `true`: it begins
+                    // because a program started up, not because a person
+                    // cleared the one running (see `Tab::hears_session`)
+                    lua.create_function(move |_, (id, fresh, started): (String, Option<bool>, Option<bool>)| {
+                        c.borrow_mut().push(Command::SetSession {
+                            id,
+                            fresh: fresh.unwrap_or(false),
+                            started: started.unwrap_or(false),
+                            origin: o.get(),
+                        });
                         Ok(())
                     })
                     .map_err(lerr)?,
@@ -7964,9 +7973,23 @@ mod tests {
         assert!(
             matches!(
                 said.as_slice(),
-                [Command::SetSession { id, origin: 3, .. }] if id == "3cacb9ce-f140-41ea-bfae-7ab3c3b92ba5"
+                [Command::SetSession { id, origin: 3, fresh: false, started: false }] if id == "3cacb9ce-f140-41ea-bfae-7ab3c3b92ba5"
             ),
             "the conversation was written down against somebody else: {said:?}"
+        );
+        // How it began rides along as the hook says it: afresh, and by a
+        // program starting up (`agenthook::Report::started`)
+        e.call_primitive_as(
+            Some("raven"),
+            crate::grants::Subject::Ai,
+            "set_session",
+            &[serde_json::json!("run-1"), serde_json::json!(true), serde_json::json!(true)],
+        )
+        .unwrap();
+        let said = e.drain_commands();
+        assert!(
+            matches!(said.as_slice(), [Command::SetSession { fresh: true, started: true, .. }]),
+            "how the conversation began was lost on the way: {said:?}"
         );
     }
 
