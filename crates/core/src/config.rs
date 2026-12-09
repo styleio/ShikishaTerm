@@ -7373,9 +7373,11 @@ fn overlaps(a: &std::path::Path, b: &std::path::Path) -> bool {
 
 fn tidy_data_folder(data: &std::path::Path, in_use: &[std::path::PathBuf], now: std::time::SystemTime) -> usize {
     const BROWSERS: [&str; 3] = ["webview2", "window-chromium", "chromium"];
-    let Ok(entries) = std::fs::read_dir(data) else { return 0 };
+    // All of it read, or nothing taken away: what could not be listed may be
+    // what was written yesterday
+    let Ok(entries) = std::fs::read_dir(data).and_then(|rd| rd.collect::<std::io::Result<Vec<_>>>()) else { return 0 };
     let left: Vec<std::path::PathBuf> = entries
-        .flatten()
+        .into_iter()
         .filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let kept_here = STAYS_WITH_THE_PROGRAM.contains(&name.as_str()) && !BROWSERS.contains(&name.as_str());
