@@ -166,8 +166,19 @@ pub const KEY_KEPT: std::time::Duration = std::time::Duration::from_secs(7 * 24 
 /// `given` (the keys' names given to this process while it ran) and not
 /// written for [`KEY_KEPT`]. A key is written once for each tab and the
 /// tab's closing tells nobody, so without this a folder holds the key of
-/// every tab there ever was. How many were taken away
+/// every tab there ever was.
+///
+/// The keys of `given` are marked as written now first. A home kept on a
+/// file server is one folder for the resident processes of several machines,
+/// each knowing only the keys given to it: marked this way every hour by the
+/// one that holds it, a key in use is never one another takes away. How many
+/// were taken away
 pub fn tidy_keys(dir: &std::path::Path, given: &std::collections::HashSet<String>, now: std::time::SystemTime) -> usize {
+    for name in given {
+        if let Some(file) = key_file(dir, name) {
+            let _ = std::fs::File::options().write(true).open(file).and_then(|f| f.set_modified(now));
+        }
+    }
     let Ok(entries) = std::fs::read_dir(dir.join("keys")) else { return 0 };
     let mut gone = 0;
     for e in entries.flatten() {
@@ -248,6 +259,10 @@ mod tests {
         assert_eq!(left, ["open-2"], "the key of a tab its app gave went, or another stayed");
         assert!(dir.join("held.json").exists(), "something beside the keys went");
         assert_eq!(tidy_keys(&dir.join("nowhere"), &given, later), 0);
+        // Another machine's resident process, sharing the folder, does not
+        // know open-2: the hour's mark left by the one that does keeps it
+        assert_eq!(tidy_keys(&dir, &std::collections::HashSet::new(), later), 0, "a key in use on another machine went");
+        assert!(dir.join("keys").join("open-2").exists());
     }
 
     #[test]
