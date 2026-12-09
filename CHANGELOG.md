@@ -8,6 +8,24 @@ once it reaches its first tagged release.
 
 ## [Unreleased]
 
+### Fixed
+- **What the app keeps no longer piles up where nothing took it away.**
+  - The key a held terminal's tab is given, written once for each tab on
+    this PC and on each machine with a SHIKISHA bridge, stayed after the tab
+    was closed. The keys no app has given for a week are taken away.
+  - The copy of a record taken before a new version changes it was kept for
+    every version there ever was, each the whole record. The two newest are
+    kept.
+  - The browser store from before each page had a folder of its own (some
+    hundreds of megabytes of cache), and what the program's `data` folder
+    held once this machine's state was taken to a folder of its own, stayed
+    for good -- in a program folder a cloud drive keeps, on every machine.
+    Each goes once nothing has written to it for 90 days, as long as the
+    record of conversations is kept.
+- **The tests leave nothing behind.** Each test process keeps its temporary
+  files in a folder of its own and takes it away as it ends; one stopped
+  before it could is taken away by the next a day later.
+
 ## [0.32.1] - 2026-12-04
 
 ### Added

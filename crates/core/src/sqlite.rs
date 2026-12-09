@@ -57,6 +57,7 @@ pub fn migrate(conn: &mut Connection, steps: &[(i64, &str, Step)], backup: Optio
         let _ = std::fs::remove_file(copy);
         conn.execute("VACUUM INTO ?1", params![copy.to_string_lossy()])
             .with_context(|| format!("copying {what} to {} before changing it", copy.display()))?;
+        tidy_backups(copy);
     }
     // Off while the steps run: a rebuild drops a table other tables point at,
     // and with this on SQLite would delete what points at it. Checked after
@@ -65,6 +66,32 @@ pub fn migrate(conn: &mut Connection, steps: &[(i64, &str, Step)], backup: Optio
     let ran = run_steps(conn, &todo);
     conn.pragma_update(None, "foreign_keys", "ON")?;
     ran
+}
+
+/// How many copies of a record taken before it was changed are kept: the
+/// one just taken and the one before it
+const BACKUPS_KEPT: usize = 2;
+
+/// The copies of the record `copy` is one of (`<name>.v<version>.bak`
+/// beside it) past the newest [`BACKUPS_KEPT`], taken away. Each is the
+/// whole record, taken each time a version changes it, and none was ever
+/// taken away: a record that grew was copied whole again and again
+fn tidy_backups(copy: &Path) {
+    let (Some(dir), Some(file)) = (copy.parent(), copy.file_name().and_then(|f| f.to_str())) else { return };
+    let Some(name) = file.strip_suffix(".bak").and_then(|f| f.rsplit_once(".v")).map(|(name, _)| format!("{name}.v")) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut copies: Vec<(i64, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let f = e.file_name().to_string_lossy().into_owned();
+            let v = f.strip_prefix(&name)?.strip_suffix(".bak")?.parse().ok()?;
+            Some((v, e.path()))
+        })
+        .collect();
+    copies.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old) in copies.into_iter().skip(BACKUPS_KEPT) {
+        let _ = std::fs::remove_file(old);
+    }
 }
 
 fn run_steps(conn: &mut Connection, todo: &[&(i64, &str, Step)]) -> Result<()> {
@@ -241,5 +268,40 @@ pub fn check_numbering(steps: &[(i64, &str, Step)], dir: &str) {
     assert_eq!(files.len(), sql_steps.len(), "every file in the migrations folder is a step, and every SQL step a file");
     for (file, (number, _, _)) in files.iter().zip(sql_steps) {
         assert!(file.starts_with(&format!("{number:04}_")), "{file} does not belong to step {number}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_two_newest_copies_of_a_record_are_kept() {
+        let dir = std::env::temp_dir().join("sqlite-backups");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["c.db.v1.bak", "c.db.v2.bak", "c.db.v10.bak", "c.db.v9.bak", "c.db", "o.db.v1.bak", "c.db.vx.bak"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        tidy_backups(&dir.join("c.db.v10.bak"));
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["c.db", "c.db.v10.bak", "c.db.v9.bak", "c.db.vx.bak", "o.db.v1.bak"], "by number, not by name; another record's copies untouched");
+    }
+
+    #[test]
+    fn a_record_changed_again_and_again_keeps_two_copies() {
+        let dir = std::env::temp_dir().join("sqlite-backups-steps");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("r.db");
+        let mut steps: Vec<(i64, &str, Step)> = Vec::new();
+        let sql = ["CREATE TABLE a (x)", "CREATE TABLE b (x)", "CREATE TABLE c (x)", "CREATE TABLE d (x)"];
+        for (n, s) in sql.iter().enumerate() {
+            steps.push((n as i64 + 1, "step", Step::Sql(*s)));
+            drop(open(&path, &steps, "the record").unwrap());
+        }
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|f| f.ends_with(".bak")).collect();
+        left.sort();
+        assert_eq!(left, ["r.db.v2.bak", "r.db.v3.bak"]);
     }
 }

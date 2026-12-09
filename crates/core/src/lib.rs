@@ -26,6 +26,8 @@ pub mod bridge;
 pub mod browserstate;
 pub mod caps;
 #[cfg(test)]
+mod test_temp;
+#[cfg(test)]
 mod http_security_tests;
 #[cfg(test)]
 mod browser_contract_tests;

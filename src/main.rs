@@ -52,6 +52,10 @@ mod snip;
 mod wintoast;
 #[cfg(target_os = "macos")]
 mod macnote;
+// The tests' temporary files in a folder of their own, as the library's are
+#[cfg(test)]
+#[path = "../crates/core/src/test_temp.rs"]
+mod test_temp;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -299,6 +303,15 @@ fn boot() -> Result<()> {
         // disappears when closed, so if anything is left from a previous abnormal exit, it's
         // all garbage.
         browser::sweep_private();
+        // What earlier layouts left and nothing has written for months: the
+        // `data` folder's state once taken across, the browser store from
+        // before each page had its own. Walked on a thread of its own, since
+        // the `data` folder may be in a cloud drive
+        std::thread::spawn(|| {
+            let now = std::time::SystemTime::now();
+            config::tidy_left_behind(now);
+            browser::sweep_old_store(now);
+        });
     }
     // Where WebView2's user data (cookies, cache) lives is decided per WebView, from
     // the folder config names — see browser::profiles_root. It is NOT set process-wide

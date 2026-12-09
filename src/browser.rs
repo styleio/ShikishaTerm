@@ -721,6 +721,22 @@ pub fn sweep_private() {
     let _ = std::fs::remove_dir_all(profiles_root().join("_private"));
 }
 
+/// The store every page shared before each was given a folder of its own
+/// (`shell`, `profiles`): WebView2's `EBWebView` straight under the root,
+/// written by no version since, and hundreds of megabytes of cache that
+/// nothing took away. Taken away once nothing in it was written for
+/// `config::LEFT_UNUSED` -- an older version still started on this machine
+/// writes there, and keeps it. Whether it went
+pub fn sweep_old_store(now: std::time::SystemTime) -> bool {
+    let old = profiles_root().join("EBWebView");
+    if !old.is_dir() || !shikisha_core::config::unused_since_long(&old, now) {
+        return false;
+    }
+    let gone = std::fs::remove_dir_all(&old).is_ok();
+    shikisha_core::append_hook_log(&format!("Browser: the store from before each page had its own, {}, {}", old.display(), if gone { "taken away" } else { "could not all be taken away" }));
+    gone
+}
+
 #[cfg(test)]
 mod profile_tests {
     use super::*;
