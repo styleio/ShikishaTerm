@@ -9763,6 +9763,32 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                 .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
             let text = args.get("text").and_then(|t| t.as_str()).unwrap_or_default().to_string();
+            // The person pressed the line's button. What is written is what git
+            // asks for this folder now, asked again here rather than taken from
+            // the page: the page names no path, so it cannot put one in the settings
+            if act == "trust" {
+                let answer = match panel_place_dir(&surfaces, &tabs, &panel) {
+                    None => Err(i18n::t("err.git.untrusted_no_folder")),
+                    Some(dir) => match crate::trust::refused(&dir) {
+                        None => Ok(i18n::t("git.trust.nothing")),
+                        Some(value) => {
+                            crate::trust::add(&crate::trust::spread(&value))
+                                .map(|()| i18n::tp("msg.trust.added", &[("what", &crate::trust::spread(&value))]))
+                                .map_err(|e| format!("{e:#}"))
+                        }
+                    },
+                };
+                let js = match answer {
+                    Ok(said) => serde_json::json!({"act": act, "ok": true, "data": said}),
+                    Err(why) => serde_json::json!({"act": act, "ok": false, "error": why}),
+                }
+                .to_string();
+                shell.push_git(&js);
+                if let Some(r) = remote_ui.as_ref() {
+                    r.push_state(format!("{{\"git\":{js}}}"));
+                }
+                continue;
+            }
             if act == "message" {
                 // Lua the person can add to or replace entirely. It runs in the
                 // engine because `ai_ask` suspends there rather than blocking:
@@ -10075,6 +10101,15 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                                     _ if crate::git::is_sign_in_trouble(&e) => serde_json::json!({
                                         "act": act2, "ok": false, "error": e.to_string(),
                                         "why": "account", "folder": folder,
+                                    }),
+                                    // Git refuses a folder whose files belong to another account
+                                    // (a share on another machine). The one press that answers
+                                    // it adds the line git asked for; the words stay in the log
+                                    _ if crate::trust::asked_for(&e.to_string()).is_some() => serde_json::json!({
+                                        "act": act2, "ok": false,
+                                        "error": i18n::t("err.git.untrusted"),
+                                        "why": "untrusted",
+                                        "trust": crate::trust::asked_for(&e.to_string()).map(|v| crate::trust::spread(&v)),
                                     }),
                                     _ => serde_json::json!({
                                         "act": act2, "ok": false, "error": plain_error(&e.to_string()),
