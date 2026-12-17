@@ -924,6 +924,10 @@ fn sign_in_trouble(who: &As, said: &str, held: &dyn Fn() -> Vec<String>) -> Opti
 pub fn root(dir: &Path) -> Result<PathBuf> {
     let out = run(dir, &["rev-parse", "--show-toplevel"]).map_err(|e| match is_not_installed(&e) {
         true => e,
+        // Git refusing the folder over whose account its files belong is not
+        // "no repository": the repository is there, and git says what to
+        // trust. Kept as git's own words so the panel can offer that line
+        false if crate::trust::asked_for(&format!("{e:#}")).is_some() => e,
         false => anyhow::anyhow!(crate::i18n::tp(
             "err.git.no_repo",
             &[("p", &dir.display().to_string())]

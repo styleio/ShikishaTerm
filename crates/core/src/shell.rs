@@ -27816,6 +27816,9 @@ window.__git = function (d) {
   // A refusal to sign in names the folder whose project chooses the account;
   // any other answer, good or bad, is not about the account
   G.fix = !d.ok && d.why === "account" ? (d.folder || "") : "";
+  // Git refusing the folder over whose account its files belong: the one press
+  // is to add the line it asked for, which the runtime works out again itself
+  G.trustLine = !d.ok && d.why === "untrusted";
   if (!d.ok) {
     // What was to follow a commit does not follow a commit that did not happen
     if (d.act === "commit") G.then = "";
@@ -27934,6 +27937,7 @@ window.__git = function (d) {
     }
   }
   else if (d.act === "message") { gitSetMessage(d.data || ""); G.said = ""; }
+  else if (d.act === "trust") { G.said = String(d.data || ""); G.trustLine = false; }
   else {
     // Something changed. Ask again rather than guessing what it did
     if (d.act === "commit") {
@@ -28069,9 +28073,13 @@ function gitBuild(box) {
   // Under a refusal to sign in, the way to where the account is chosen: the
   // project's page, at its git account card. Nothing is chosen for anybody
   // here -- the page offers what there is, and adds one
+  // The same row, under a refusal that the folder's account is not trusted:
+  // then its one press adds the line git asked for, and the label says so
   const fix = el("div", {class:"gfix"},
-    el("button", {type:"button", onclick:() => { if (G.fix) openSettings("project-gitacct", true, G.fix); }},
-      T["git.fix"] || ""));
+    el("button", {type:"button", onclick:() => {
+      if (G.trustLine) gitAsk("trust");
+      else if (G.fix) openSettings("project-gitacct", true, G.fix);
+    }}, T["git.fix"] || ""));
   const split = el("div", {class:"gsplit"}, main, more);
   // Choosing the base to bring the latest in from, with what will run for it
   const basePick = el("select");
@@ -29350,7 +29358,8 @@ function drawGitCommit() {
   const saidClass = "said" + (G.offer || G.need ? " need" : G.bad ? " bad" : "");
   if (u.said.className !== saidClass) u.said.className = saidClass;
   // The way to the settings stays only under the refusal it came with
-  hiddenIf(u.fix, !(G.bad && G.fix && !G.busy && G.said));
+  if (u.fix.firstChild) u.fix.firstChild.textContent = G.trustLine ? (T["git.trust.go"] || "") : (T["git.fix"] || "");
+  hiddenIf(u.fix, !(G.bad && (G.fix || G.trustLine) && !G.busy && G.said));
   drawGitSteps(u);
   drawGitPrForm(u);
   drawGitPrs(u, next);
