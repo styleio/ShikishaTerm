@@ -112,6 +112,7 @@ pub const HTML: &str = r##"
     <span class="esep"></span>
     <button id="e-undo"></button>
     <button id="e-redo"></button>
+    <button id="e-del" hidden></button>
     <span class="esep"></span>
     <button id="e-crop"></button>
     <button id="e-resize"></button>
@@ -154,6 +155,11 @@ const EDIT_COLORS = ["#E5484D", "#F76B15", "#FFC53D", "#30A46C", "#0090FF", "#11
 const EDIT_WIDTHS = {thin: 3, mid: 6, thick: 12};
 const EDIT_SIZES = {small: 18, mid: 28, large: 44};
 const EDIT_HOWS = ["mosaic", "blur", "fill"];
+// What the box tool draws: a rectangle, an ellipse, or a polygon set point by point
+const EDIT_SHAPES = ["rect", "ellipse", "poly"];
+// How close a press must be to the first corner of a polygon to close it, in
+// screen pixels: close enough to land on it, not so close it closes by accident
+const EDIT_SNAP_PX = 12;
 const EDIT_MAX = 16384;
 const EDIT_HISTORY = 60;
 const EDIT_ICONS = {
@@ -170,13 +176,14 @@ const E = {
   objs: [],            // what is drawn over it, in order
   committed: null,     // the picture with everything drawn, full size
   undo: [], redo: [],
-  tool: "arrow", color: EDIT_COLORS[0], width: "mid", size: "mid", how: "mosaic",
+  tool: "arrow", color: EDIT_COLORS[0], width: "mid", size: "mid", how: "mosaic", shape: "rect",
   view: {s: 1, ox: 0, oy: 0},
   draft: null,         // what is being drawn this moment
   crop: null,          // {from, r} while choosing where to cut
   editing: null,       // {x, y, obj} while words are being typed
   moving: null,        // {obj, from, now} while something drawn is held
   over: null,          // what a press would pick up, with the hand
+  sel: null,           // what the hand last picked up and put down: what Delete removes
   dirty: false,        // drawn on since it was last handed anywhere
   why: "",             // why the last press did nothing, until something changes
 };
@@ -192,7 +199,7 @@ function editPrefs(save) {
       // The hand is not kept: a picture just opened has nothing on it to move,
       // so the next one starts with the tool that last drew
       const tool = E.tool === "move" ? p.tool : E.tool;
-      localStorage.setItem("shikisha.edit", JSON.stringify({tool, color: E.color, width: E.width, size: E.size, how: E.how}));
+      localStorage.setItem("shikisha.edit", JSON.stringify({tool, color: E.color, width: E.width, size: E.size, how: E.how, shape: E.shape}));
       return;
     }
     if (EDIT_TOOLS.includes(p.tool) && p.tool !== "move") E.tool = p.tool;
@@ -200,6 +207,7 @@ function editPrefs(save) {
     if (p.width in EDIT_WIDTHS) E.width = p.width;
     if (p.size in EDIT_SIZES) E.size = p.size;
     if (EDIT_HOWS.includes(p.how)) E.how = p.how;
+    if (EDIT_SHAPES.includes(p.shape)) E.shape = p.shape;
   } catch (e) {}
 }
 
@@ -208,7 +216,7 @@ function openEdit() {
   c.width = rect.w; c.height = rect.h;
   c.getContext("2d").drawImage(img, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
   E.base = c; E.objs = []; E.undo = []; E.redo = []; E.dirty = false; E.why = "";
-  E.moving = null; E.over = null;
+  E.moving = null; E.over = null; E.sel = null; E.draft = null;
   if (E.tool === "move") E.tool = "arrow";
   editPrefs(false);
   const say = (id, key, keyHint) => { const b = $(id); b.textContent = T[key] || ""; if (keyHint) b.title = (T[key] || "") + " (" + keyHint + ")"; };
@@ -217,6 +225,7 @@ function openEdit() {
   say("e-print", "snip.edit.print", "Ctrl+P");
   say("e-undo", "snip.edit.undo", "Ctrl+Z");
   say("e-redo", "snip.edit.redo", "Ctrl+Y");
+  say("e-del", "snip.edit.delete", "Delete");
   say("e-crop", "snip.edit.crop");
   say("e-resize", "snip.edit.resize");
   say("e-canvas", "snip.edit.canvas");
@@ -266,6 +275,17 @@ function drawObj(ctx, o) {
   } else if (o.type === "rect") {
     ctx.lineJoin = "miter";
     ctx.strokeRect(o.x, o.y, o.rw, o.rh);
+  } else if (o.type === "ellipse") {
+    ctx.beginPath();
+    ctx.ellipse(o.x + o.rw / 2, o.y + o.rh / 2, Math.max(o.rw / 2, 0.01), Math.max(o.rh / 2, 0.01), 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (o.type === "poly") {
+    ctx.lineJoin = "miter";
+    ctx.beginPath();
+    ctx.moveTo(o.pts[0].x, o.pts[0].y);
+    for (let i = 1; i < o.pts.length; i++) ctx.lineTo(o.pts[i].x, o.pts[i].y);
+    ctx.closePath();
+    ctx.stroke();
   } else if (o.type === "pen") {
     const p = o.pts;
     ctx.beginPath();
@@ -316,6 +336,27 @@ function hideIn(ctx, o) {
   ctx.imageSmoothingEnabled = o.how === "blur";
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(t, 0, 0, t.width, t.height, x, y, w, h);
+  ctx.restore();
+}
+
+// A polygon still being drawn: its sides so far, the side to where the pointer
+// is, and the first corner marked. Once the shape can close, that corner is
+// larger while the pointer is on it, which is what a press there will do
+function drawPolyDraft(ctx, d, s) {
+  const pts = d.pts, cur = d.cur;
+  if (!pts.length) return;
+  ctx.save();
+  ctx.lineCap = "round"; ctx.lineJoin = "miter";
+  ctx.strokeStyle = d.color;
+  ctx.lineWidth = d.w;
+  ctx.beginPath();
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  if (cur) ctx.lineTo(cur.x, cur.y);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(pts[0].x, pts[0].y, (cur && cur.close ? 9 : 5) / s, 0, Math.PI * 2);
+  ctx.fillStyle = d.color; ctx.fill();
+  ctx.lineWidth = 1.5 / s; ctx.strokeStyle = "#fff"; ctx.stroke();
   ctx.restore();
 }
 
@@ -385,15 +426,18 @@ function editDraw() {
       ctx.lineWidth = 1.5 / s;
       ctx.strokeStyle = "#fff"; ctx.strokeRect(E.draft.x, E.draft.y, E.draft.rw, E.draft.rh);
       ctx.lineDashOffset = 5 / s; ctx.strokeStyle = "#000"; ctx.strokeRect(E.draft.x, E.draft.y, E.draft.rw, E.draft.rh);
+    } else if (E.draft.type === "poly") {
+      drawPolyDraft(ctx, E.draft, s);
     } else {
       drawObj(ctx, E.draft);
     }
     ctx.restore();
   }
-  // What the hand holds, or would pick up: its outline, in light and dark so
-  // it shows on any part of a screen
-  const held = E.moving ? E.moving.now : (E.tool === "move" ? E.over : null);
-  if (held) {
+  // What the hand holds, what it has picked up and put down, and what it would
+  // pick up: each outlined, in light and dark so it shows on any part of a screen
+  const marks = E.moving ? [E.moving.now]
+    : E.tool === "move" ? [E.sel, E.over].filter((o, i, all) => o && all.indexOf(o) === i) : [];
+  for (const held of marks) {
     const b = boundsOf(held), pad = 4;
     const bx = ox + b.x * s - pad, by = oy + b.y * s - pad, bw = b.w * s + pad * 2, bh = b.h * s + pad * 2;
     ctx.save();
@@ -420,9 +464,15 @@ function editStatus() {
   $("e-size").textContent = (T["snip.edit.size_now"] || "{w} × {h}").replace("{w}", eW()).replace("{h}", eH());
   const say = $("e-say");
   say.className = E.why ? "why" : "";
-  say.textContent = E.why || T["snip.edit.hint." + (E.crop ? "crop" : E.tool)] || "";
+  const hint = E.crop ? "crop" : E.draft && E.draft.type === "poly" ? "poly" : E.tool;
+  say.textContent = E.why || T["snip.edit.hint." + hint] || "";
   $("e-undo").classList.toggle("off", !E.undo.length);
   $("e-redo").classList.toggle("off", !E.redo.length);
+  // Delete is for the thing the hand is holding: shown in the hand's tool, and
+  // dimmed until something is picked up
+  const del = $("e-del");
+  del.hidden = E.tool !== "move" || !!E.crop;
+  del.classList.toggle("off", !E.sel);
 }
 // A press that did nothing says why, where it stays until something changes
 function editWhy(key) { E.why = T[key] || ""; editStatus(); }
@@ -444,6 +494,9 @@ function editRail() {
 function editTool(t) {
   editEndText();
   editMoveEnd(false);
+  // A polygon not yet closed is dropped with the tool it was drawn with, and
+  // the thing the hand held is no longer the one in use
+  E.draft = null; E.sel = null;
   E.tool = t; E.why = "";
   editOver(null);
   editPrefs(true);
@@ -467,6 +520,14 @@ function editOpts() {
     box.append(b);
   };
   const sep = () => box.append(Object.assign(document.createElement("span"), {className: "esep"}));
+  // The box tool draws a rectangle, an ellipse, or a polygon: the shape is
+  // chosen here, and kept for the next box
+  if (E.tool === "rect") {
+    for (const s of EDIT_SHAPES) {
+      chip(T["snip.edit.shape." + s] || s, E.shape === s, () => { E.shape = s; E.draft = null; editPrefs(true); editOpts(); editDraw(); editStatus(); });
+    }
+    sep();
+  }
   if (E.tool === "hide") {
     for (const h of EDIT_HOWS) chip(T["snip.edit.how." + h] || h, E.how === h, () => { E.how = h; editPrefs(true); editOpts(); });
     if (E.how !== "fill") return;
@@ -496,6 +557,8 @@ function editChange(apply) {
   E.redo = [];
   apply();
   E.dirty = true; E.why = "";
+  // What was picked up may have been replaced or taken away by the change
+  if (E.sel && !E.objs.includes(E.sel)) E.sel = null;
   const resized = E.committed && (E.committed.width !== eW() || E.committed.height !== eH());
   editCommit();
   if (resized) editFit();
@@ -508,6 +571,7 @@ function editStep(from, to, emptyKey) {
   to.push({base: E.base, objs: E.objs.slice()});
   const s = from.pop();
   E.base = s.base; E.objs = s.objs; E.dirty = true; E.why = "";
+  if (E.sel && !E.objs.includes(E.sel)) E.sel = null;
   editOver(null);
   editCommit(); editFit(); editDraw(); editStatus();
 }
@@ -524,13 +588,13 @@ function boundsOf(o) {
     const x = Math.min(o.x1, o.x2) - pad, y = Math.min(o.y1, o.y2) - pad;
     return {x, y, w: Math.abs(o.x2 - o.x1) + pad * 2, h: Math.abs(o.y2 - o.y1) + pad * 2};
   }
-  if (o.type === "pen") {
+  if (o.type === "pen" || o.type === "poly") {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of o.pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
     return {x: x0 - half, y: y0 - half, w: x1 - x0 + half * 2, h: y1 - y0 + half * 2};
   }
   if (o.type === "text") return {x: o.x, y: o.y, w: o.bw || 0, h: o.bh || 0};
-  if (o.type === "rect") return {x: o.x - half, y: o.y - half, w: o.rw + half * 2, h: o.rh + half * 2};
+  if (o.type === "rect" || o.type === "ellipse") return {x: o.x - half, y: o.y - half, w: o.rw + half * 2, h: o.rh + half * 2};
   return {x: o.x, y: o.y, w: o.rw, h: o.rh};
 }
 // How far a point is from the line between two others
@@ -546,10 +610,18 @@ function farFromLine(p, a, b) {
 function editHits(o, p, near) {
   const reach = (o.w || 0) / 2 + near;
   if (o.type === "arrow") return farFromLine(p, {x: o.x1, y: o.y1}, {x: o.x2, y: o.y2}) <= Math.max(reach, Math.max(o.w * 4, 12) * 0.55);
-  if (o.type === "pen") {
+  if (o.type === "pen" || o.type === "poly") {
     if (o.pts.length === 1) return Math.hypot(p.x - o.pts[0].x, p.y - o.pts[0].y) <= reach;
     for (let i = 1; i < o.pts.length; i++) if (farFromLine(p, o.pts[i - 1], o.pts[i]) <= reach) return true;
-    return false;
+    // A polygon's last side runs back to its first corner
+    return o.type === "poly" && farFromLine(p, o.pts[o.pts.length - 1], o.pts[0]) <= reach;
+  }
+  if (o.type === "ellipse") {
+    // Its outline: how far the press is from the curve, measured across the
+    // shorter half-axis so a thin ellipse is not easier to hit than a round one
+    const rx = Math.max(o.rw / 2, 0.01), ry = Math.max(o.rh / 2, 0.01);
+    const r = Math.hypot((p.x - (o.x + rx)) / rx, (p.y - (o.y + ry)) / ry);
+    return Math.abs(r - 1) * Math.min(rx, ry) <= reach;
   }
   const b = boundsOf(o);
   const inside = (b, by) => p.x >= b.x - by && p.x <= b.x + b.w + by && p.y >= b.y - by && p.y <= b.y + b.h + by;
@@ -570,7 +642,7 @@ function editUnder(p, coarse) {
 // the steps kept for undo, and those must stay as they were
 function movedBy(o, dx, dy) {
   if (o.type === "arrow") return {...o, x1: o.x1 + dx, y1: o.y1 + dy, x2: o.x2 + dx, y2: o.y2 + dy};
-  if (o.type === "pen") return {...o, pts: o.pts.map(p => ({x: p.x + dx, y: p.y + dy}))};
+  if (o.type === "pen" || o.type === "poly") return {...o, pts: o.pts.map(p => ({x: p.x + dx, y: p.y + dy}))};
   return {...o, x: o.x + dx, y: o.y + dy};
 }
 // What a press would pick up, and the pointer that says so. One place: the
@@ -587,9 +659,23 @@ function editMoveEnd(keep) {
   $("e-area").classList.remove("held");
   const moved = keep && (m.now.x !== m.obj.x || m.now.y !== m.obj.y || m.now.x1 !== m.obj.x1 || m.now.y1 !== m.obj.y1
     || (m.obj.pts && (m.now.pts[0].x !== m.obj.pts[0].x || m.now.pts[0].y !== m.obj.pts[0].y)));
+  // Still selected once put down, where it was put: Delete and the button act on it
+  E.sel = keep && moved ? m.now : m.obj;
   if (!moved) { editOver(keep ? m.obj : null); editCommit(); editDraw(); return; }
   editOver(m.now);
   editChange(() => { E.objs = E.objs.map(o => o === m.obj ? m.now : o); });
+}
+
+// Takes the thing the hand picked up out of the picture. A change like any other:
+// undo brings it back
+function editDelete() {
+  editEndText();
+  editMoveEnd(false);
+  const gone = E.sel;
+  if (!gone || !E.objs.includes(gone)) return;
+  E.sel = null;
+  editOver(null);
+  editChange(() => { E.objs = E.objs.filter(o => o !== gone); });
 }
 
 // ── Pointer ────────────────────────────────────────
@@ -598,6 +684,24 @@ function editAt(e) {
   return {x: (e.clientX - r.left - E.view.ox) / E.view.s, y: (e.clientY - r.top - E.view.oy) / E.view.s};
 }
 const clampX = x => Math.max(0, Math.min(eW(), x)), clampY = y => Math.max(0, Math.min(eH(), y));
+// Where the next corner of a polygon goes: the press, or the first corner when
+// the press is close enough to it to close the shape. Close is only counted
+// once there are three corners, since two make no shape
+function polySnap(d, p) {
+  const x = clampX(p.x), y = clampY(p.y);
+  if (d.pts.length >= 3 && Math.hypot(x - d.pts[0].x, y - d.pts[0].y) * E.view.s <= EDIT_SNAP_PX) {
+    return {x: d.pts[0].x, y: d.pts[0].y, close: true};
+  }
+  return {x, y, close: false};
+}
+// Closes the polygon being drawn, the way a press on its first corner or Enter does
+function editPolyFinish() {
+  const d = E.draft;
+  if (!d || d.type !== "poly") return;
+  if (d.pts.length < 3) { E.draft = d; editWhy("snip.edit.poly.few"); editDraw(); return; }
+  E.draft = null;
+  editChange(() => { E.objs = E.objs.concat([{type: "poly", pts: d.pts, color: d.color, w: d.w}]); });
+}
 (function () {
   const a = $("e-area");
   a.addEventListener("pointerdown", e => {
@@ -617,17 +721,20 @@ const clampX = x => Math.max(0, Math.min(eW(), x)), clampY = y => Math.max(0, Ma
       e.preventDefault();
       const hit = editUnder(p, e.pointerType === "touch");
       if (!hit) {
+        // A press on nothing takes the selection away
+        E.sel = null;
         editOver(null);
         // Nothing here to pick up. With nothing drawn at all, say what the
         // hand is for; a press beside a thing is only a miss
         if (!E.objs.length) editWhy("snip.edit.move.none");
-        else editDraw();
+        else { editStatus(); editDraw(); }
         return;
       }
       a.setPointerCapture(e.pointerId);
       // Held by the point that was pressed. That point stays on the picture,
       // so a part of the thing always does, and it can be picked up again
       E.moving = {obj: hit, from: {x: clampX(p.x), y: clampY(p.y)}, now: hit, by: e.pointerId};
+      E.sel = hit;
       editOver(null);
       E.why = "";
       a.classList.add("held");
@@ -642,12 +749,27 @@ const clampX = x => Math.max(0, Math.min(eW(), x)), clampY = y => Math.max(0, Ma
       editText(hit ? {x: hit.x, y: hit.y} : p, hit || null);
       return;
     }
+    // A polygon is set corner by corner, not dragged: each press adds one, and a
+    // press on the first corner (once there are three) closes the shape
+    if (E.tool === "rect" && E.shape === "poly") {
+      e.preventDefault();
+      const u = eUnit(), w = EDIT_WIDTHS[E.width] * u;
+      if (!E.draft || E.draft.type !== "poly") E.draft = {type: "poly", pts: [], color: E.color, w, cur: null};
+      const at = polySnap(E.draft, p);
+      if (at.close) { editPolyFinish(); return; }
+      E.draft.pts.push({x: at.x, y: at.y});
+      E.draft.cur = {x: at.x, y: at.y, close: false};
+      E.why = "";
+      editStatus(); editDraw();
+      return;
+    }
     a.setPointerCapture(e.pointerId);
     const u = eUnit(), w = EDIT_WIDTHS[E.width] * u;
     const x = clampX(p.x), y = clampY(p.y);
+    const boxType = E.tool === "rect" && E.shape === "ellipse" ? "ellipse" : E.tool;
     E.draft = E.tool === "pen" ? {type: "pen", pts: [{x, y}], color: E.color, w}
       : E.tool === "arrow" ? {type: "arrow", x1: x, y1: y, x2: x, y2: y, color: E.color, w}
-      : {type: E.tool, x, y, rw: 0, rh: 0, fx: x, fy: y, color: E.color, w, how: E.how, unit: u};
+      : {type: boxType, x, y, rw: 0, rh: 0, fx: x, fy: y, color: E.color, w, how: E.how, unit: u};
   });
   a.addEventListener("pointermove", e => {
     const p = editAt(e), x = clampX(p.x), y = clampY(p.y);
@@ -674,6 +796,12 @@ const clampX = x => Math.max(0, Math.min(eW(), x)), clampY = y => Math.max(0, Ma
     }
     const d = E.draft;
     if (!d) return;
+    // A polygon's next side follows the pointer, and snaps to its first corner
+    if (d.type === "poly") {
+      d.cur = polySnap(d, p);
+      editDraw();
+      return;
+    }
     if (d.type === "pen") {
       const last = d.pts[d.pts.length - 1];
       if (Math.hypot(last.x - x, last.y - y) * E.view.s < 1.5) return;
@@ -694,7 +822,8 @@ const clampX = x => Math.max(0, Math.min(eW(), x)), clampY = y => Math.max(0, Ma
       return;
     }
     const d = E.draft;
-    if (!d) return;
+    // A polygon is made by presses, and lifting the finger after one is not the end of it
+    if (!d || d.type === "poly") return;
     E.draft = null;
     // A press that barely moved drew nothing, except with a pen, where it is a dot
     const tiny = 3 / E.view.s;
@@ -705,7 +834,12 @@ const clampX = x => Math.max(0, Math.min(eW(), x)), clampY = y => Math.max(0, Ma
     editChange(() => { E.objs = E.objs.concat([d]); });
   };
   a.addEventListener("pointerup", done);
-  a.addEventListener("pointercancel", e => { if (E.moving && e.pointerId === E.moving.by) editMoveEnd(false); E.draft = null; if (E.crop) E.crop.from = null; editDraw(); });
+  a.addEventListener("pointercancel", e => {
+    if (E.moving && e.pointerId === E.moving.by) editMoveEnd(false);
+    if (E.draft && E.draft.type !== "poly") E.draft = null;
+    if (E.crop) E.crop.from = null;
+    editDraw();
+  });
   a.addEventListener("pointerleave", () => {
     if (E.over && !E.moving) { editOver(null); editDraw(); }
   });
@@ -1032,6 +1166,7 @@ function editClose() {
   $("e-print").onclick = editPrint;
   $("e-undo").onclick = editUndo;
   $("e-redo").onclick = editRedo;
+  $("e-del").onclick = editDelete;
   $("e-crop").onclick = editCropStart;
   $("e-resize").onclick = editResize;
   $("e-canvas").onclick = editCanvas;
@@ -1046,10 +1181,14 @@ function editClose() {
       e.preventDefault();
       if (E.crop) editCropEnd();
       else if (E.moving) editMoveEnd(false);
-      else if (E.draft) { E.draft = null; editDraw(); }
+      else if (E.draft) { E.draft = null; editStatus(); editDraw(); }
       else editClose();
     } else if (E.crop && e.key === "Enter") {
       e.preventDefault(); editCropApply();
+    } else if (!E.crop && e.key === "Enter" && E.draft && E.draft.type === "poly") {
+      e.preventDefault(); editPolyFinish();
+    } else if (!E.crop && e.key === "Delete" && E.tool === "move" && E.sel) {
+      e.preventDefault(); editDelete();
     } else if (mod && k === "z" && !e.shiftKey) { e.preventDefault(); editUndo(); }
     else if (mod && (k === "y" || (k === "z" && e.shiftKey))) { e.preventDefault(); editRedo(); }
     // Held down, these are still one press: one copy, one dialog
