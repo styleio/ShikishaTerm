@@ -1599,8 +1599,8 @@ mod tests {
         // by the space they cover
         let hits = &edit::JS[edit::JS.find("function editHits(o, p, near)").expect("nothing says what a press is on")..];
         let hits = &hits[..hits.find("\n}\n").unwrap()];
-        for kind in ["arrow", "pen", "rect"] {
-            assert!(hits.contains(&format!("if (o.type === \"{kind}\")")), "{kind} cannot be picked up");
+        for kind in ["arrow", "pen", "poly", "rect", "ellipse"] {
+            assert!(hits.contains(&format!("o.type === \"{kind}\"")), "{kind} cannot be picked up");
         }
         assert!(hits.trim_end().ends_with("return inside(b, near);"), "words and hidden parts cannot be picked up");
         // One hand, one thing: a second finger does not take over a move
