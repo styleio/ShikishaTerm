@@ -3422,6 +3422,8 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
     let mut quick_view = quick_of(cfg.as_ref());
     // Lines waiting for a tab a quick command has just opened (see `PendingQuick`)
     let mut pending_quicks: Vec<PendingQuick> = Vec::new();
+    // A button's words that never went into their tab (see `MissedQuick`)
+    let mut missed_quicks: Vec<MissedQuick> = Vec::new();
     // Where a command with no folder in front opens. Looked up once: it is
     // asked on every frame the launcher could be showing
     let home = home_folder();
@@ -8908,6 +8910,11 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                             .map(|t| format!("open={}, output={}, state={}, quiet={}ms", t.far_open(), t.had_output(), t.state.label(), t.ms_since_change(now_ms)))
                             .unwrap_or_else(|| "the tab is absent from every desk".into());
                         crate::append_hook_log(&format!("quick command {:?} for tab {} timed out: {why}", p.label, p.uid));
+                        // A button's words that never went in: the next press
+                        // of the same button sends them again (see `MissedQuick`)
+                        if flight.is_none() && p.from.via == "button" {
+                            missed_quicks.push(MissedQuick { label: p.label.clone(), at: p.at.clone(), id: p.id.clone(), uid: p.uid.clone(), title: p.title.clone() });
+                        }
                         match flight {
                             Some(i) => {
                                 let f = routine_flights.remove(i);
@@ -9906,7 +9913,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                         crate::git::there(&place.dir, place.remote.as_ref());
                         let branch = crate::git::branch(&place.dir).ok().flatten().unwrap_or_default();
                         let base = crate::git::recorded_base(&place.dir, &branch).unwrap_or_default();
-                        let said = resolve_in_tab(desk, &place.place(), &base, choice, &tabs, &mut pending_quicks, &mut reveal);
+                        let said = resolve_in_tab(desk, &place.place(), &base, choice, &tabs, &mut pending_quicks, &mut reveal, &mut missed_quicks);
                         if said.as_ref().is_ok_and(|v| v["already"] == false) {
                             watcher.poke();
                         }
@@ -10716,7 +10723,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                             let items = if again { &all } else { &fresh };
                             let lead = if again { i18n::t(if review { "ai.review.again" } else { "ai.ci.again" }) } else { String::new() };
                             let (text, shown) = words(items, &lead);
-                            match hand_to_ai_tab(desk, &at, &label, choice, &tabs, &mut pending_quicks, &mut reveal, || text) {
+                            match hand_to_ai_tab(desk, &at, &label, choice, &tabs, &mut pending_quicks, &mut reveal, &mut missed_quicks, || text) {
                                 Ok(tab) => {
                                     // The words just queued for the new tab
                                     if let Some(p) = pending_quicks.last_mut().filter(|p| p.label == label) {
@@ -10771,12 +10778,13 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                                 &tabs,
                                 &mut pending_quicks,
                                 &mut reveal,
+                                &mut missed_quicks,
                             ) {
                                 Ok(tab) => {
                                     if tab["already"] == false {
                                         watcher.poke();
                                     }
-                                    serde_json::json!({"ok": true, "data": {"state": "tab", "title": tab["title"], "already": tab["already"],
+                                    serde_json::json!({"ok": true, "data": {"state": "tab", "title": tab["title"], "already": tab["already"], "resent": tab["resent"],
                                         "base": base, "files": files, "folder": folder}})
                                 }
                                 Err(why) => serde_json::json!({"ok": false, "error": why}),
@@ -13050,7 +13058,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                 &[("language", &i18n::t("lang.self"))],
             );
             let label = i18n::t("tui.urls.serve.tab");
-            match hand_to_ai_tab(desk, &at, &label, &chosen, &tabs, &mut pending_quicks, &mut reveal, || prompt) {
+            match hand_to_ai_tab(desk, &at, &label, &chosen, &tabs, &mut pending_quicks, &mut reveal, &mut missed_quicks, || prompt) {
                 Ok(v) => {
                     if v["already"] == false {
                         watcher.poke();
@@ -21618,8 +21626,9 @@ fn resolve_in_tab(
     tabs: &[Tab],
     pending: &mut Vec<PendingQuick>,
     reveal: &mut Option<(String, Instant)>,
+    missed: &mut Vec<MissedQuick>,
 ) -> Result<serde_json::Value, String> {
-    resolve_in_tab_knowing(desk, at, base, None, choice, tabs, pending, reveal)
+    resolve_in_tab_knowing(desk, at, base, None, choice, tabs, pending, reveal, missed)
 }
 
 /// The same, told the branch and the conflicted files where they are already
@@ -21635,11 +21644,12 @@ fn resolve_in_tab_knowing(
     tabs: &[Tab],
     pending: &mut Vec<PendingQuick>,
     reveal: &mut Option<(String, Instant)>,
+    missed: &mut Vec<MissedQuick>,
 ) -> Result<serde_json::Value, String> {
     // The folder by its path, for git and for the words; the tab goes to the
     // folder on its own machine
     let dir = crate::uistate::place_of(at).1;
-    hand_to_ai_tab(desk, at, &i18n::t("git.catch_up.tab"), choice, tabs, pending, reveal, || {
+    hand_to_ai_tab(desk, at, &i18n::t("git.catch_up.tab"), choice, tabs, pending, reveal, missed, || {
         let (branch, files) = known.unwrap_or_else(|| {
             (crate::git::branch(&dir).ok().flatten().unwrap_or_default(), crate::git::conflicts(&dir).unwrap_or_default())
         });
@@ -21777,19 +21787,52 @@ fn hand_to_ai_tab(
     tabs: &[Tab],
     pending: &mut Vec<PendingQuick>,
     reveal: &mut Option<(String, Instant)>,
+    missed: &mut Vec<MissedQuick>,
     prompt: impl FnOnce() -> String,
 ) -> Result<serde_json::Value, String> {
-    if let Some((title, name)) = opened_for(label, at, tabs, pending) {
-        *reveal = Some((name, Instant::now() + Duration::from_secs(20)));
-        return Ok(serde_json::json!({"title": title, "already": true}));
-    }
     // A button the person pressed (resolve the conflicts, review this); the
     // words are the app's, written for them
     let from = crate::convo::Origin { by: crate::convo::By::Person, device: None, via: "button", sender: None, job: None };
+    if let Some((title, name)) = opened_for(label, at, tabs, pending) {
+        *reveal = Some((name.clone(), Instant::now() + Duration::from_secs(20)));
+        // Its words never went in: they go in now, to the same tab
+        if let Some(m) = take_missed(missed, label, at) {
+            let uid = tabs.iter().find(|t| t.id.as_deref() == Some(name.as_str())).map_or(m.uid, |t| t.uid().to_string());
+            pending.push(PendingQuick {
+                id: name,
+                uid,
+                title: title.clone(),
+                label: label.to_string(),
+                at: at.to_path_buf(),
+                text: prompt(),
+                submit: true,
+                from,
+                until: Instant::now() + QUICK_WAIT,
+                routine: None,
+                yields: false,
+                handed: None,
+            });
+            return Ok(serde_json::json!({"title": title, "already": true, "resent": true}));
+        }
+        return Ok(serde_json::json!({"title": title, "already": true}));
+    }
+    // A new tab replaces any words that were missed for this button before
+    forget_missed(missed, label, at);
     match open_and_say(&config::config_file_path(), &desk.uid, at, &choice.key, &choice.name, label, prompt(), true, from, tabs, pending, reveal) {
         Some(title) => Ok(serde_json::json!({"title": title, "already": false})),
         None => Err(i18n::tp("msg.quick.open_failed", &[("label", label)])),
     }
+}
+
+/// The words a button missed in `at`, taken out for sending again
+fn take_missed(missed: &mut Vec<MissedQuick>, label: &str, at: &std::path::Path) -> Option<MissedQuick> {
+    let i = missed.iter().position(|m| m.label == label && crate::uistate::same_folder(&m.at, at))?;
+    Some(missed.remove(i))
+}
+
+/// Forget the words a button missed in `at`: a new tab for it has its own
+fn forget_missed(missed: &mut Vec<MissedQuick>, label: &str, at: &std::path::Path) {
+    missed.retain(|m| !(m.label == label && crate::uistate::same_folder(&m.at, at)));
 }
 
 /// The longest more of the same work waits for the tab already at it to
@@ -22009,6 +22052,19 @@ pub fn quick_ready(t: &Tab, now_ms: u64) -> bool {
 }
 
 /// A line waiting for a tab a quick command has just opened
+/// The tab a button opened for its words (`label`, in `at`) came to its turn
+/// without them: the wait ran out before the program in it could take them.
+/// Pressed again, the words are sent to that same tab, rather than the press
+/// only bringing the tab forward as if the work were under way
+pub struct MissedQuick {
+    pub label: String,
+    pub at: std::path::PathBuf,
+    /// The tab the words were for, by its automation name and its uid
+    pub id: String,
+    pub uid: String,
+    pub title: String,
+}
+
 pub struct PendingQuick {
     /// The new tab's automation name
     pub id: String,
@@ -24280,6 +24336,29 @@ mod survey_tests {
         // The same path on a server is another folder
         let far = std::path::PathBuf::from(crate::uistate::place_key(Some("srv"), &here));
         assert_eq!(opened_for("Resolve conflicts", &far, &[], &pending), None, "this PC's merge was taken for the server's");
+    }
+
+    /// Words a button missed are taken back for their own button and folder
+    /// only, and a new tab for the button sets them aside
+    #[test]
+    fn missed_words_go_back_to_their_own_button_and_folder() {
+        let here = std::env::temp_dir().join("shikisha-missed-here");
+        let there = std::env::temp_dir().join("shikisha-missed-there");
+        let note = |label: &str, at: &std::path::Path| MissedQuick {
+            label: label.into(),
+            at: at.to_path_buf(),
+            id: "tab-1".into(),
+            uid: "uid-1".into(),
+            title: label.into(),
+        };
+        let mut missed = vec![note("Resolve conflicts", &here)];
+        assert!(take_missed(&mut missed, "Review", &here).is_none(), "another button's words stay");
+        assert!(take_missed(&mut missed, "Resolve conflicts", &there).is_none(), "another folder's words stay");
+        assert_eq!(take_missed(&mut missed, "Resolve conflicts", &here).map(|m| m.uid), Some("uid-1".into()));
+        assert!(missed.is_empty(), "taken out once, to be sent");
+        missed.push(note("Resolve conflicts", &here));
+        forget_missed(&mut missed, "Resolve conflicts", &here);
+        assert!(missed.is_empty(), "a new tab for the button forgets them");
     }
 
     /// The probe picker follows argv first, then the prompt's shape

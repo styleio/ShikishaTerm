@@ -4910,6 +4910,7 @@
   "git.catch_up.latest": "Already up to date: nothing new on base {base}.",
   "git.catch_up.conflict": "Bringing in {base} stopped: these files conflict. The merge is left where it stopped.",
   "git.catch_up.resolve": "Resolve in an AI tab",
+  "git.catch_up.resent": "The AI tab \"{title}\" had not received the instruction to resolve the conflicts, so it is sent again now, once the AI is ready for input.",
   "git.catch_up.resolving": "Opened the AI tab \"{title}\". The instruction to resolve the conflicts goes in once the AI is ready for input.",
   "git.catch_up.resolving_already": "The AI tab \"{title}\" is already on these conflicts; it is brought forward instead of opening another.",
   "git.catch_up.tab": "Resolve conflicts",

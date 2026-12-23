@@ -6535,7 +6535,7 @@ window.__issues = function (d) {
     case "pr_resolve": {
       const r = d.data || {};
       I.said = r.state === "tab"
-        ? (T[r.already ? "git.catch_up.resolving_already" : "git.catch_up.resolving"] || "").replaceAll("{title}", r.title || "")
+        ? (T[r.resent ? "git.catch_up.resent" : r.already ? "git.catch_up.resolving_already" : "git.catch_up.resolving"] || "").replaceAll("{title}", r.title || "")
           + " " + (T["issues.pr.resolve.push"] || "")
         : (T[r.state === "taken" ? "issues.pr.resolve.taken" : "issues.pr.resolve.latest"] || "")
           .replaceAll("{base}", r.base || "").replaceAll("{n}", r.taken || 0);
