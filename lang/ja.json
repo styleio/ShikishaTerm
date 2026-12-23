@@ -4872,6 +4872,7 @@
   "git.catch_up.latest": "最新です。起点 {base} に新しいものはありません。",
   "git.catch_up.conflict": "起点 {base} の取り込み中に、次のファイルが衝突しました。マージは途中のまま止めてあります。",
   "git.catch_up.resolve": "AI のタブで解決",
+  "git.catch_up.resent": "AI のタブ「{title}」には衝突を解く指示が届いていなかったため、AI が入力を受け付けたら、もう一度送ります。",
   "git.catch_up.resolving": "AI のタブ「{title}」を開きました。AI が入力を受け付けたら、衝突を解く指示が届きます。",
   "git.catch_up.resolving_already": "AI のタブ「{title}」がこの衝突に取り組んでいます。もう1つは開かず、そのタブを前に出しました。",
   "git.catch_up.tab": "衝突の解決",
