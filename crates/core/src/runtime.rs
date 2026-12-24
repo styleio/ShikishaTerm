@@ -11099,6 +11099,8 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                 let owner = AsyncProject::of(desks.get(desk_index), &project);
                 let number = args.get("number").and_then(|v| v.as_u64()).unwrap_or(0);
                 let source = sources.iter().find(|s| s.name == project);
+                // Written on every press, so a press that goes nowhere still leaves a line
+                append_hook_log(&format!("{act} asked: project {project:?} #{number} head {head:?} base {into:?}, source {}", if source.is_some() { "found" } else { "missing" }));
                 // A project on another machine: its folders there are asked
                 // which of them is on the branch, and everything after that
                 // runs there too -- all of it on a thread, since each step is
@@ -11196,6 +11198,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                                 // A merge of this base that already stopped here goes
                                 // straight to the AI: nothing to fetch or merge again
                                 (_, true) => {
+                                    append_hook_log(&format!("{act} for #{number}: the merge stopped here already; to the AI tab"));
                                     let _ = pr_tx.send(PrCatchUp {
                                         owner,
                                         project: project.clone(), number, seq: seq.clone(), dir: dir.clone(), at: dir.clone(), base: base.clone(), far_branch: None,
@@ -11208,6 +11211,7 @@ pub fn run(shell: &mut dyn crate::host::Shell) -> Result<()> {
                                 }
                                 (Err(why), _) => Some(say(serde_json::json!({"ok": false, "error": why}))),
                                 (Ok(who), false) => {
+                                    append_hook_log(&format!("{act} for #{number}: fetching and merging {base} on a thread"));
                                     let tx = pr_tx.clone();
                                     let (project, base, seq) = (project.clone(), base.clone(), seq.clone());
                                     std::thread::spawn(move || {
